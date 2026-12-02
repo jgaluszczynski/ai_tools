@@ -24,6 +24,14 @@ ln -sfn "$(pwd)" ~/.cursor/skills/review-ensemble
 Invoke it explicitly with `/review-ensemble`. The skill has
 `disable-model-invocation: true`, so the agent loads it only when named.
 
+Add `plan=<path>` to review against an [impl-plan](../impl_plan/README.md)
+file for this PR (a per-PR file, or the whole plan when it was not split).
+Without it, the skill uses the first `Plan: <path>` line in the PR body,
+which impl-plan puts in every PR description; a path that does not exist
+on this machine is skipped with a note. The plan is appended to the PR
+title and body in `intent.md`, and reviewers report acceptance criteria
+the code does not meet.
+
 When the run finishes, the skill stamps `report.md` with the reviewed
 commit, base, working-tree state, a sha256 digest of the reviewed patches
 and untracked files, and completion time, then opens it both

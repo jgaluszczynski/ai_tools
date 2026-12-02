@@ -265,13 +265,20 @@ chat only orchestrates.
    shell redirects. Set `DIFF_MODE=uncommitted` only when the user asks
    for uncommitted changes only; the default is `branch` (base..HEAD plus
    the working tree). Set `OVERRIDE` to `full`, `delta`, or `lite` when
-   the invocation contains that word, else leave it empty.
+   the invocation contains that word, else leave it empty. Set `PLAN` to
+   the absolute path when the invocation contains `plan=<path>` (an
+   impl-plan per-PR file, or a whole plan that was not split), else leave
+   it empty. When it is empty, the block takes the first `Plan: <path>`
+   line in the PR body, which impl-plan writes into each PR description.
+   The plan's content joins `intent.md`, so reviewers check the code
+   against what that PR was supposed to do.
 
    ```bash
    SKILL_DIR=~/.cursor/skills/review-ensemble
    REPO=$(git rev-parse --show-toplevel) && cd "$REPO"
    DIFF_MODE=branch
    OVERRIDE=
+   PLAN=
    DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
    BRANCH=$(git branch --show-current); BRANCH=${BRANCH:-detached-$(git rev-parse --short HEAD)}
    RUNS_DIR="$(cd "$(git rev-parse --git-common-dir)" && pwd)/review-ensemble/$(printf %s "$BRANCH" | tr '/' '_')"
@@ -292,6 +299,19 @@ chat only orchestrates.
        --jq '"# " + .title + "\n\n" + .url + "\n\n" + (.body // "")' \
        > "$RUN_DIR/intent.md" 2>/dev/null \
        || git branch --show-current > "$RUN_DIR/intent.md"
+     PLAN_SOURCE=invocation
+     if [ -z "$PLAN" ]; then
+       PLAN_SOURCE="PR body"
+       PLAN=$(sed -n 's/^Plan: *`\{0,1\}\([^` |]*\).*/\1/p' "$RUN_DIR/intent.md" | head -1)
+     fi
+     PLAN=${PLAN/#\~/$HOME}
+     if [ -n "$PLAN" ]; then
+       if [ -f "$PLAN" ]; then
+         { printf '\n# Plan for this PR (%s)\n\n' "$PLAN"; cat "$PLAN"; } >> "$RUN_DIR/intent.md"
+         echo "Plan: $PLAN (from $PLAN_SOURCE)"
+       elif [ "$PLAN_SOURCE" = invocation ]; then echo "plan_error: $PLAN not found"
+       else echo "Plan: $PLAN (from PR body) not found, reviewing without it"; fi
+     fi
      python3 "$SKILL_DIR/scripts/collect.py" context "$RUN_DIR"
      if [ "$DIFF_MODE" = branch ]; then git diff "$BASE"..HEAD; fi > "$RUN_DIR/diff.patch"
      git diff HEAD > "$RUN_DIR/worktree.patch"
@@ -313,7 +333,11 @@ chat only orchestrates.
    unset and `origin/main` does not exist), ask the user for the base
    branch and rerun the block with it. If `gh pr view` fell back to the branch name and the user
    described the change, append that description to `intent.md` in one
-   short `echo`.
+   short `echo`. Print the `Plan:` line when the block printed one. On
+   `plan_error`, ask the user for the right path and append it with the
+   same block; do not review without the plan they asked for. A plan
+   named in the PR body that is not on this machine (another author's
+   path) does not stop the review.
 2. Optional tools pass. If the repository documents a test or lint command
    that only reads the tree (for example `make test`, `pytest`, `ruff
    check`, `black --check`, `tsc --noEmit`) and it finishes in a few
@@ -343,7 +367,8 @@ chat only orchestrates.
    - `full` mode only: `bugbot` with `description: "Bugbot"` and
      `security-review` with `description: "Security Review"`. They cannot
      read `RUN_DIR`, so they take the fixed inline form; keep the intent
-     to the PR title or one sentence, and add the exclusions sentence only
+     to the PR title or one sentence (with `PLAN` set, the first sentence
+     of the plan's Intent), and add the exclusions sentence only
      when `.cursor/review-ignore.md` exists in the repo:
 
      ```text
@@ -462,7 +487,7 @@ chat only orchestrates.
 
 Print exactly this and nothing more:
 
-1. The `Mode:` line from step 1.
+1. The `Mode:` line from step 1, and its `Plan:` line when there was one.
 2. The `Commit:` and `Review completed:` lines from the stamp in step 9.
 3. The `summary.md` content from step 7 (Verdict, Previous findings in
    `delta` mode, Findings table, `Deferred:` line when present, the two

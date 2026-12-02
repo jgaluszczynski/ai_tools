@@ -16,7 +16,7 @@ inclusive id range such as `1-12`; judge only those ids). Read from
 | `candidates.json` | JSON array; each has id, severity, category, file, lines, issue, evidence, fix |
 | `mode` | `full`, `lite`, or `delta` |
 | `base_sha`, `head_sha`, `diff_mode` | The SHAs and whether the working tree counts (`branch`) or is the whole change (`uncommitted`) |
-| `intent.md` | PR title and body, or branch name plus the user's description |
+| `intent.md` | PR title and body, or branch name plus the user's description; optionally the impl-plan file for this PR under `# Plan for this PR` |
 | `instructions.md` | Repo rules and the repo skills index; open it for `compliance` candidates |
 | `ignore.md` | Standing exclusions the author ruled out of scope for every review |
 | `previous.json` | `delta` mode only: the previous round's items and each reviewer's status for them |

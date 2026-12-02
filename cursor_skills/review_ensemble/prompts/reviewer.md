@@ -13,7 +13,7 @@ in `RUN_DIR`:
 | `mode` | `full`, `lite`, or `delta` (see Delta mode below) |
 | `base_sha`, `head_sha` | The SHAs to review between; in `delta` mode `base_sha` is the commit the previous review saw |
 | `diff_mode` | `branch` (base..HEAD plus working tree) or `uncommitted` (working tree only) |
-| `intent.md` | PR title, URL, and body, or the branch name plus the user's description |
+| `intent.md` | PR title, URL, and body, or the branch name plus the user's description; optionally followed by `# Plan for this PR`, the impl-plan file for this PR |
 | `instructions.md` | Repo rules in full under `# Repo rules`, then an index of repo skills (path, name, description) under `# Repo skills` |
 | `ignore.md` | Standing exclusions: topics the author has ruled out of scope for every review |
 | `diff.patch` | `git diff <base>..<head>` (empty in `uncommitted` mode) |
@@ -56,6 +56,12 @@ Context protocol:
 - Treat the intent as a claim to check: code that does not deliver what
   the intent promises is a finding. Code the intent does not mention is
   worth a `low` finding only if it changes behavior.
+- When `intent.md` has a `# Plan for this PR` section, its Intent, Scope,
+  and each task's Acceptance criteria are the claim: an acceptance
+  criterion the code does not meet is a `medium` `correctness` finding
+  citing the criterion; behavior the plan's Scope puts out of this PR is a
+  `low` finding. A product assumption marked `confirm with owner` is
+  unconfirmed, not wrong: do not report code because it follows one.
 - In `lite` and `delta` mode no separate tools reviewer runs: when
   `tools.txt` starts with `command:`, a failing test or lint error in a
   changed file is a `medium` finding with category `tests`.
