@@ -53,7 +53,7 @@ Write two files and nothing else.
       "id": 1,
       "severity": "high" | "medium" | "low",
       "confidence": 0-100,
-      "category": "correctness" | "security" | "reliability" | "performance" | "api" | "tests",
+      "category": "correctness" | "security" | "reliability" | "performance" | "api" | "tests" | "compliance",
       "file": "relative/path.py",
       "lines": "40-58",
       "issue": "...",

@@ -7,13 +7,15 @@ do not edit files under the repository, do not post anything. The only
 file you write is `RUN_DIR/report.md`.
 
 Your launch message gives `RUN_DIR`, `REPO`, and one `SEATS` line naming
-the resolved slugs for the `opus` and `fable` seats, the normalizer, the
-validator, and you. Read from `RUN_DIR`:
+the mode, the resolved reviewer slugs, the normalizer, the validator, and
+you. Read from `RUN_DIR`:
 
 | File | Contents |
 | --- | --- |
-| `summary.md` | The Verdict, Findings table, and Coverage counts, already rendered. Copy it verbatim; do not re-render it |
-| `merged.json` | `rows` (the table rows with id, severity, category, file, lines, finding, agreed_by, fix, fix_source, evidence), `deferred`, `verdict`, `coverage` |
+| `summary.md` | The Verdict, Previous findings table (delta mode), Findings table, and Coverage counts, already rendered. Copy it verbatim; do not re-render it |
+| `merged.json` | `rows` (the table rows with id, severity, category, file, lines, finding, agreed_by, fix, fix_source, evidence), `deferred`, `verdict`, `coverage`, `pick_list`, and in delta mode `previous` (label, finding, fix, status, evidence) |
+| `pick_list.md` | One line, `Fix: ... / Skip: ...`; copy it verbatim |
+| `mode` | `full`, `lite`, or `delta` |
 | `coverage.json` | Counts plus `reviewers`, `budget_reached`, `tools`, `checked_union`, `declined_shared`, `validator` |
 | `head_sha`, `diff_mode` | Where to read the code when writing a fix |
 
@@ -27,12 +29,16 @@ Write `RUN_DIR/report.md` with exactly these sections, in this order.
 
 ## Verdict, Findings
 
-Paste `summary.md` verbatim (it holds `### Verdict`, `### Findings`, and
-the `Deferred:` line when there is one).
+Paste `summary.md` verbatim (it holds `### Verdict`, `### Previous
+findings` in delta mode, `### Findings`, and the `Deferred:` line when
+there is one).
 
 ### Fixes
 
-One block per row, same number as the table. When the fix is at most
+One block per row, same number as the table, then in delta mode one
+block per previous item whose status is `partial`, `disputed`, or
+`unchecked`, headed with its label (`#### P2. ...`) and fixing what its
+evidence says is still open. When the fix is at most
 about six contiguous lines in one file and resolves the issue completely,
 give it as a `suggestion` block that can be pasted into a GitHub suggested
 change; otherwise describe it in prose. Write each fix against the
@@ -71,7 +77,8 @@ One list of tests or commands that covers every fix, or `None.`
 - The two count lines from `summary.md` (`Omitted ...` and
   `Text corrected: ...`).
 - `Reviewers: <coverage.reviewers joined>` and, when any are missing from
-  sonnet, sol, opus, fable, bugbot, security, `Missing: <names>`. Add
+  the mode's panel (`full`: sonnet, sol, opus, fable, bugbot, security;
+  `delta`: opus, sol; `lite`: opus), `Missing: <names>`. Add
   `Budget reached: <names>` when `coverage.budget_reached` is non-empty.
 - The `SEATS` line from your launch message, verbatim, plus
   `validator: none (merge ran --no-validator)` when `coverage.validator`
@@ -80,6 +87,12 @@ One list of tests or commands that covers every fix, or `None.`
 - `Checked: <coverage.checked_union>`.
 - `Declined: ` followed by one line per `coverage.declined_shared` item, or
   `none shared`.
+
+### Pick list
+
+The line from `pick_list.md` verbatim, then on its own line:
+`Reply with this line, edited as you like, to apply the fixes.`
+This is always the last section of the report.
 
 Never claim the panel is the best set of reviewers for this repository.
 

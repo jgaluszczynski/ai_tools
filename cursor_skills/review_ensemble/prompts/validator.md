@@ -14,8 +14,12 @@ inclusive id range such as `1-12`; judge only those ids). Read from
 | File | Contents |
 | --- | --- |
 | `candidates.json` | JSON array; each has id, severity, category, file, lines, issue, evidence, fix |
+| `mode` | `full`, `lite`, or `delta` |
 | `base_sha`, `head_sha`, `diff_mode` | The SHAs and whether the working tree counts (`branch`) or is the whole change (`uncommitted`) |
 | `intent.md` | PR title and body, or branch name plus the user's description |
+| `instructions.md` | Repo rules and the repo skills index; open it for `compliance` candidates |
+| `ignore.md` | Standing exclusions the author ruled out of scope for every review |
+| `previous.json` | `delta` mode only: the previous round's items and each reviewer's status for them |
 
 For every candidate, open the cited file at head (plus the working tree in
 `branch` mode) inside `REPO` and read enough surrounding code, callers,
@@ -38,6 +42,8 @@ candidate id:
     "actionable_specific": true | false,
     "author_would_fix": true | false,
     "generic": true | false,
+    "excluded": true | false,
+    "duplicate_of": 3 | null,
     "severity": "high" | "medium" | "low",
     "corrected_issue": "the issue text with only the disproved statements corrected" | null,
     "verdict": "keep" | "drop",
@@ -58,6 +64,14 @@ Criteria:
   not have.
 - generic: the same text could be posted on another repository unchanged
   (missing-tests nags, "consider adding validation", pin-to-SHA boilerplate).
+- excluded: the candidate falls under an item in `ignore.md`. A
+  `compliance` candidate must also cite a rule or skill in
+  `instructions.md` that applies to its file; if none does, it is not
+  verifiable.
+- duplicate_of: the id of a lower-numbered candidate that describes the
+  same defect (same cause, even if worded or located differently), else
+  null. Fill every other field as usual; the merge folds the duplicate's
+  reviewers into that id.
 - severity: your own view using the panel scale (high: wrong on every
   input, data loss, or reachable security defect; medium: wrong under
   named inputs or state; low: deferrable).
@@ -71,7 +85,17 @@ Criteria:
   would phrase the issue differently.
 
 verdict is "keep" only when true_at_head, verifiable, actionable_specific,
-and author_would_fix are all true and generic is false.
+and author_would_fix are all true and generic and excluded are false.
+
+In `delta` mode, unless `IDS` is set and does not start at 1, also write
+`RUN_DIR/previous_verdicts.json`: a JSON array with one object per item in
+`previous.json`, `{"label": "P1", "status": "fixed" | "partial" |
+"not_fixed", "evidence": "file:line and the quoted lines"}`. Open the code
+at head for every item; the reviewers' statuses are claims to check, not
+answers. `fixed` means the defect described in `finding` is gone at head,
+`partial` that some of its inputs or places still have it (name them),
+and `not_fixed` that it is still there.
 
 Reply to the parent with one line only:
-`validated <OUT>: <N> keep, <M> drop, <U> unchecked`.
+`validated <OUT>: <N> keep, <M> drop, <U> unchecked` and, in delta mode,
+`; previous: <F> fixed, <P> partial, <X> not fixed`.

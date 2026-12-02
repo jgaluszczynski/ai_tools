@@ -10,17 +10,38 @@ in `RUN_DIR`:
 
 | File | Contents |
 | --- | --- |
-| `base_sha`, `head_sha` | The SHAs to review between |
-| `diff_mode` | `branch` (merge-base..HEAD plus working tree) or `uncommitted` (working tree only) |
+| `mode` | `full`, `lite`, or `delta` (see Delta mode below) |
+| `base_sha`, `head_sha` | The SHAs to review between; in `delta` mode `base_sha` is the commit the previous review saw |
+| `diff_mode` | `branch` (base..HEAD plus working tree) or `uncommitted` (working tree only) |
 | `intent.md` | PR title, URL, and body, or the branch name plus the user's description |
-| `instructions.md` | Every repo instruction file that exists, each under a `## <path>` header |
+| `instructions.md` | Repo rules in full under `# Repo rules`, then an index of repo skills (path, name, description) under `# Repo skills` |
+| `ignore.md` | Standing exclusions: topics the author has ruled out of scope for every review |
 | `diff.patch` | `git diff <base>..<head>` (empty in `uncommitted` mode) |
 | `worktree.patch` | `git diff HEAD` |
 | `untracked.txt` | Untracked, non-ignored paths; read each in full and treat it as added |
 | `changed_files.txt` | Union of every path above |
+| `tools.txt` | Output of a read-only test or lint command, or `skipped: <reason>` |
+| `previous.json`, `previous_report.md` | `delta` mode only: the items the previous review raised, and its report |
 
-Read `intent.md`, `instructions.md`, `diff_mode`, `changed_files.txt`, and
-`untracked.txt` first, then the patches. Work inside `REPO`.
+Read `mode`, `intent.md`, `instructions.md`, `ignore.md`, `diff_mode`,
+`changed_files.txt`, and `untracked.txt` first, then the patches. Work
+inside `REPO`.
+
+Repo rules and skills are part of the review, not a separate pass:
+- Check every changed file against every rule in `instructions.md` that
+  applies to it. Honor `applyTo` globs in `*.instructions.md` frontmatter
+  and `globs` / `alwaysApply` in `.mdc` frontmatter: apply such a rule
+  only to paths it matches.
+- For each repo skill whose description covers the changed code (for
+  example a skill on how this repo writes tests, migrations, or
+  releases), read that `SKILL.md` and check the change against it.
+- A violation is a finding with category `compliance`. Cite the rule or
+  skill file and line in `evidence`. Apply a rule only when it adds
+  repo-specific content beyond generic advice, and never invent a finding
+  because a rule file exists.
+
+Never report anything `ignore.md` excludes, even when it is true. If you
+set one aside for that reason, say so in `declined`.
 
 Out of scope: lockfiles, dependency manifests, generated files (anything
 `git check-attr linguist-generated -- <path>` marks `set`), logs, and SVGs.
@@ -35,11 +56,20 @@ Context protocol:
 - Treat the intent as a claim to check: code that does not deliver what
   the intent promises is a finding. Code the intent does not mention is
   worth a `low` finding only if it changes behavior.
-- Apply a repo instruction only when it adds repo-specific content beyond
-  generic advice, and cite its file and line in `evidence`. Honor
-  `applyTo` globs in `*.instructions.md` frontmatter: apply such a file
-  only to paths it matches. Never invent a finding because a rule file
-  exists.
+- In `lite` and `delta` mode no separate tools reviewer runs: when
+  `tools.txt` starts with `command:`, a failing test or lint error in a
+  changed file is a `medium` finding with category `tests`.
+
+Delta mode (`mode` is `delta`): this is a second round after the author
+pushed fixes. The patches cover only what changed since the previous
+review. For every item in `previous.json`, answer two questions: was it
+fixed, and did the fix break anything? Record the first in `previous`
+(below) as `fixed` (the defect is gone), `partial` (the change addresses
+it in some inputs or places but not all; name which in `evidence`), or
+`not_fixed` (the code still has it). Report anything a fix broke as a
+normal finding whose `issue` starts with `The fix for P<n>`. Report new
+defects only when they sit in the delta; do not re-report a previous item
+as a new finding.
 
 Report an issue only if it is true (verifiable against the changed code),
 relevant (fixing it improves this change), non-trivial, and inside the
@@ -82,7 +112,7 @@ At most 20 findings, highest severity first:
     {
       "severity": "high" | "medium" | "low",
       "confidence": 0-100,
-      "category": "correctness" | "security" | "reliability" | "performance" | "api" | "tests",
+      "category": "correctness" | "security" | "reliability" | "performance" | "api" | "tests" | "compliance",
       "file": "relative/path.py",
       "lines": "40-58",
       "issue": "one or two sentences on what is wrong and when it occurs",
@@ -90,10 +120,16 @@ At most 20 findings, highest severity first:
       "fix": "the concrete change that resolves it"
     }
   ],
-  "checked": "one sentence naming the files, callers, and tests you read",
-  "declined": ["up to 5 one-line items you considered and set aside, each with the reason"]
+  "checked": "one sentence naming the files, callers, tests, rules, and skills you read",
+  "declined": ["up to 5 one-line items you considered and set aside, each with the reason"],
+  "previous": [
+    {"label": "P1", "status": "fixed" | "partial" | "not_fixed", "evidence": "file:line and what the code does now"}
+  ]
 }
 ```
+
+Include `previous` only in `delta` mode, with one entry per item in
+`previous.json`.
 
 Write an empty findings array, with `checked` and `declined` filled in,
 when nothing meets the bar.

@@ -336,3 +336,133 @@ def test_missing_agreement_entry_is_error(tmp_path):
 def test_no_verdict_file_without_flag_is_error(tmp_path):
     run = write_run(tmp_path, [candidate(1)], {1: agree("sonnet", "sol")})
     assert merge.main([str(run)]) == 2
+
+
+def test_duplicate_of_folds_reviewers_into_root(tmp_path):
+    run = write_run(
+        tmp_path,
+        [candidate(1, "low"), candidate(2, "low"), candidate(3, "low")],
+        {1: agree("opus"), 2: agree("sol"), 3: agree("sol")},
+        [verdict(1), verdict(2, duplicate_of=1), verdict(3, duplicate_of=2)],
+    )
+    out = merge.run(run)
+    assert [r["id"] for r in rows(out)] == [1]
+    assert rows(out)[0]["agreed_by"] == ["opus", "sol"]
+    assert out["result"]["coverage"]["duplicates"] == 2
+
+
+@pytest.mark.parametrize(
+    "dups", [{1: 2, 2: 1}, {1: 1}, {1: 9}], ids=["cycle", "self", "unknown"]
+)
+def test_bad_duplicate_of_is_error(tmp_path, dups):
+    verdicts = [verdict(1, duplicate_of=dups.get(1)), verdict(2)]
+    if 2 in dups:
+        verdicts[1]["duplicate_of"] = dups[2]
+    run = write_run(
+        tmp_path,
+        [candidate(1), candidate(2)],
+        {1: agree("opus"), 2: agree("sol")},
+        verdicts,
+    )
+    with pytest.raises(merge.MergeError, match="duplicate_of"):
+        merge.run(run)
+
+
+def write_previous(run, items, checks=None):
+    (run / "previous.json").write_text(json.dumps(items))
+    if checks is not None:
+        (run / "previous_verdicts.json").write_text(json.dumps(checks))
+
+
+def prev_item(label, *answers, severity="high"):
+    return {
+        "label": label,
+        "severity": severity,
+        "file": "src/auth.py",
+        "lines": "10",
+        "finding": f"Old {label}",
+        "fix": f"Fix {label}",
+        "reviewer_status": {
+            seat: {"status": status, "evidence": f"{seat} saw {status}"}
+            for seat, status in answers
+        },
+    }
+
+
+def test_previous_status_validator_wins_else_reviewers(tmp_path):
+    run = write_run(tmp_path, [], {}, [])
+    write_previous(
+        run,
+        [
+            prev_item("P1", ("opus", "fixed"), ("sol", "fixed")),
+            prev_item("P2", ("opus", "fixed"), ("sol", "partial")),
+            prev_item("P3", ("opus", "fixed")),
+            prev_item("P4"),
+            prev_item("P5", ("opus", "not_fixed"), ("sol", "not_fixed")),
+        ],
+        [{"label": "P3", "status": "partial", "evidence": "src/auth.py:12"}],
+    )
+    out = merge.run(run)
+    statuses = {p["label"]: p["status"] for p in out["result"]["previous"]}
+    assert statuses == {
+        "P1": "fixed",
+        "P2": "disputed",
+        "P3": "partial",
+        "P4": "unchecked",
+        "P5": "not_fixed",
+    }
+    assert out["result"]["previous"][2]["evidence"] == "src/auth.py:12"
+    assert out["result"]["verdict"]["sentence"] == (
+        "No finding survived the panel and the validator. "
+        "Previous items still open: P2, P3, P4, P5."
+    )
+    assert out["result"]["pick_list"] == (
+        "Fix: P2, P3, P4 / Skip: P5 (left unfixed last round)"
+    )
+    summary = out["summary"]
+    assert summary.index("### Previous findings") < summary.index(
+        "### Findings"
+    )
+    assert "| P3 | high | `src/auth.py:10` | Old P3 | partial |" in summary
+
+
+def test_previous_verdicts_ignored_without_validator(tmp_path):
+    run = write_run(tmp_path, [], {})
+    write_previous(
+        run,
+        [prev_item("P1", ("opus", "fixed"), ("sol", "fixed"))],
+        [{"label": "P1", "status": "not_fixed", "evidence": ""}],
+    )
+    out = merge.run(run, no_validator=True)
+    assert out["result"]["previous"][0]["status"] == "fixed"
+    assert out["result"]["pick_list"] == "Nothing to fix."
+
+
+@pytest.mark.parametrize(
+    "check",
+    [{"label": "P9", "status": "fixed"}, {"label": "P1", "status": "maybe"}],
+    ids=["unknown-label", "unknown-status"],
+)
+def test_bad_previous_verdict_is_error(tmp_path, check):
+    run = write_run(tmp_path, [], {}, [])
+    write_previous(run, [prev_item("P1")], [check])
+    with pytest.raises(merge.MergeError, match="previous_verdicts"):
+        merge.run(run)
+
+
+def test_pick_list_splits_by_severity_and_is_written(tmp_path, capsys):
+    run = write_run(
+        tmp_path,
+        [candidate(1, "high"), candidate(2, "low"), candidate(3, "medium")],
+        {
+            1: agree("sonnet", "sol", severity="high"),
+            2: agree("sonnet", "sol", severity="low"),
+            3: agree("opus"),
+        },
+        [verdict(1), verdict(2), verdict(3)],
+    )
+    assert merge.main([str(run)]) == 0
+    line = "Fix: 1, 2 / Skip: 3 (low, deferrable)"
+    assert (run / "pick_list.md").read_text() == line + "\n"
+    assert capsys.readouterr().out.endswith(f"\nPick list: {line}\n")
+    assert "### Previous findings" not in (run / "summary.md").read_text()

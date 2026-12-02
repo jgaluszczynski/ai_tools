@@ -1,26 +1,28 @@
 ---
 name: review-ensemble
 description: >-
-  Run a multi-model code review: launch Sonnet 5.5, GPT 5.6 Sol, Opus 5.5
-  (or the strongest available fallback), and Fable 5.2 as parallel
-  read-only reviewers on the same diff, run Bugbot and Security Review alongside
-  them, normalize and deduplicate their output with a cheap model, validate
-  every candidate with an independent model, merge with a script, and have
-  a cheap merger write one deduplicated findings table with numbered fix
-  proposals so most GitHub review comments are closed in a single
-  implementation pass. Use when the user asks for an ensemble review, a
-  multi-model review, or names this skill.
+  Run a multi-model code review in one of three modes chosen automatically
+  from the diff (override with /review-ensemble full, delta, or lite):
+  full launches Sonnet 5.5, GPT 5.6 Sol, Opus 5.5 (or the strongest
+  available fallback), Fable 5.2, Bugbot, and Security Review in parallel
+  and normalizes their output with a cheap model; delta re-reviews only the
+  commits since the last review with two seats and checks whether each
+  previous finding was fixed; lite runs one strong seat for small diffs.
+  Every mode reads the repo rules, skills, and standing exclusions,
+  validates every candidate with an independent model, merges with a
+  script, and ends the report with a one-line Fix / Skip pick list. Use
+  when the user asks for an ensemble review, a multi-model review, or names
+  this skill.
 disable-model-invocation: true
 ---
 
 # Review Ensemble
 
-Six reviewers find more real issues than one. A cheap normalizer folds
-their output into one candidate list, an independent validator checks
-every candidate against the code and corrects what the code disproves, a
-script applies the merge rules, and a cheap merger turns the surviving
-recall into one fix per issue, so the author does not face a second round
-of duplicates and nits on GitHub.
+Several reviewers find more real issues than one. An independent validator
+checks every candidate against the code and corrects what the code
+disproves. A script applies the merge rules, and a cheap merger turns the
+surviving findings into one fix per issue, so the author does not face a
+second round of duplicates and nits on GitHub.
 
 Every stage reads its inputs from a run directory on disk and writes its
 output there. The parent chat (this chat) only launches subagents, runs
@@ -33,29 +35,68 @@ asks for that next.
 
 - `SKILL_DIR`: the directory holding this file (`~/.cursor/skills/review-ensemble`
   after the symlink in the README). Prompt templates are in
-  `SKILL_DIR/prompts/`, the merge script in `SKILL_DIR/scripts/merge.py`.
+  `SKILL_DIR/prompts/`, scripts in `SKILL_DIR/scripts/`, the implementer
+  checklist in `SKILL_DIR/checklists/implementer.md`.
 - `REPO`: `git rev-parse --show-toplevel`.
-- `RUN_DIR`: a fresh `mktemp -d` directory per run; see Run step 1.
+- `RUNS_DIR`: `<git common dir>/review-ensemble/<branch>`, one directory
+  per branch inside `.git`, so it persists across sessions, is never
+  committed, and is writable from the sandbox.
+- `RUN_DIR`: `RUNS_DIR/<YYYYmmdd-HHMMSS>`, one per run. Its `head_sha` is
+  the reviewed commit; a later run on the same branch finds it there and
+  knows it is a second round.
+
+## Modes
+
+| Mode | When | Reviewers | Normalizer | Validator |
+| --- | --- | --- | --- | --- |
+| `full` | First review of a branch, or any change touching security, auth, CI, or certs and keys | sonnet, sol, opus, fable, bugbot, security | yes | yes |
+| `delta` | A completed earlier run exists for this branch and its commit is an ancestor of HEAD | opus, sol | no (`collect.py`) | yes, plus a fixed / partial / not fixed status for every previous item |
+| `lite` | First review with fewer than 150 changed lines, no sensitive paths | opus | no (`collect.py`) | yes |
+
+`scripts/select_mode.py` picks the mode from the diff size (lockfiles
+excluded), whether this branch has a completed earlier run, and the paths
+touched. Its rules, in order:
+
+1. An override word in the invocation wins: `/review-ensemble full`,
+   `delta`, or `lite`. `delta` without a usable earlier run falls back to
+   `full` and says so.
+2. A sensitive path in the range under review forces `full`: CI
+   (`.github/workflows`, `.github/actions`, GitLab, CircleCI, Jenkins,
+   Azure pipelines), any path containing auth, oauth, login, security,
+   crypto, secret, credential, permission, or rbac, `certs/`, `keys/`,
+   `ssl/`, `tls/`, and key or certificate files (`.pem`, `.key`, `.crt`,
+   `.p12`, ...). On a second round the range is only the delta.
+3. A completed earlier run whose commit is an ancestor of HEAD selects
+   `delta`. If nothing changed since it, the mode is `none`: stop and say
+   so (`full` re-reviews anyway).
+4. Fewer than 150 changed lines selects `lite`.
+5. Otherwise `full`. A rewritten branch (earlier commit not an ancestor)
+   also gets `full`.
+
+`uncommitted` mode (working tree only) never selects `delta`, because the
+earlier working tree was not snapshotted. Announce the choice in one line
+before launching anything, for example
+`Mode: delta (second round, changes since the review at 3f2a91c). Say /review-ensemble full to override.`
 
 ## Reviewers
 
-Six reviewers run in parallel. Before launching, resolve every model slug
-against the list of models available in this session (the
-`available_subagent_models` list). Use a slug only if it appears there
-verbatim. Skip any seat whose slug is unavailable, do not substitute another
-model, and tell the user which seats were skipped.
+Before launching, resolve every model slug against the list of models
+available in this session (the `available_subagent_models` list). Use a
+slug only if it appears there verbatim. Skip any seat whose slug is
+unavailable, do not substitute another model, and tell the user which
+seats were skipped.
 
 Model panel, each a `generalPurpose` subagent with `model` set to the slug:
 
 Scores are the Artificial Analysis indices from the coding-model-preflight
 snapshot of 2026-11-03 (intelligence / coding; a dash means no score yet):
 
-| Short name | Slug | Why it is on the panel |
-| --- | --- | --- |
-| `sonnet` | `claude-sonnet-5-5-high` | Intelligence 54.2 / coding -, second-highest intelligence index of any available slug |
-| `sol` | `gpt-5.6-sol-medium` | Intelligence - / coding 78.3, highest non-Anthropic coding index; the only non-Anthropic seat |
-| `opus` | `claude-opus-5-5-medium`, see below | Intelligence 58.4 / coding -, highest intelligence index of any available slug, different tier from Sonnet |
-| `fable` | `claude-fable-5-2-high` | Not scored yet; successor to Fable 5.1 (intelligence 49.7 / coding 80.7, highest coding index of any scored slug), cheaper with better output |
+| Short name | Slug | Modes | Why it is on the panel |
+| --- | --- | --- | --- |
+| `sonnet` | `claude-sonnet-5-5-high` | full | Intelligence 54.2 / coding -, second-highest intelligence index of any available slug |
+| `sol` | `gpt-5.6-sol-medium` | full, delta | Intelligence - / coding 78.3, highest non-Anthropic coding index; the only non-Anthropic seat |
+| `opus` | `claude-opus-5-5-medium`, see below | full, delta, lite | Intelligence 58.4 / coding -, highest intelligence index of any available slug, different tier from Sonnet |
+| `fable` | `claude-fable-5-2-high` | full | Not scored yet; successor to Fable 5.1 (intelligence 49.7 / coding 80.7, highest coding index of any scored slug), cheaper with better output |
 
 The `opus` seat is the only one with a fallback, because its slug is not
 offered in every session. Resolve it in this order and stop at the first
@@ -68,10 +109,12 @@ slug that is available:
    slug outside the panel)
 
 Name the resolved slug when launching. If none is available, skip the
-seat and say so. No other substitution is allowed in any seat. (Fable 5.3
+seat and say so; in `lite` mode, where it is the only seat, stop and offer
+`full` instead. No other substitution is allowed in any seat. (Fable 5.3
 is no longer offered; the `fable` seat is fixed to 5.2.)
 
-Complementary reviewers, each with its own subagent type:
+Complementary reviewers (`full` mode only), each with its own subagent
+type:
 
 | Short name | Subagent type | Description |
 | --- | --- | --- |
@@ -81,13 +124,30 @@ Complementary reviewers, each with its own subagent type:
 If `bugbot` or `security-review` is not an available subagent type, skip it
 and say so. Do not review in place for it; the model panel covers that.
 
+## Rules, skills, and exclusions
+
+`scripts/collect.py context` writes two inputs every reviewer and the
+validator read, in every mode:
+
+- `instructions.md`: every repo rule file in full
+  (`.github/copilot-instructions.md`, `.github/instructions/`, `AGENTS.md`,
+  `CLAUDE.md`, `.cursor/rules/`, `.cursor/BUGBOT.md`), then an index of
+  every `SKILL.md` in the repository with its name and description. The
+  reviewer prompt makes checking the change against the applicable rules
+  and the relevant skills part of the review, with category `compliance`,
+  so no separate compliance pass is needed.
+- `ignore.md`: standing exclusions from `.cursor/review-ignore.md` in the
+  repo and `~/.cursor/review-ignore.md` for every repo, for example
+  `- TestRail tc_id values are out of scope.` Reviewers do not report them
+  and the validator drops any candidate that falls under one.
+
 ## Normalizer
 
-One `generalPurpose` subagent turns the raw reviewer files into
-`normalized.json` and `candidates.json` before validation. It reads and
-writes only inside `RUN_DIR` (about 12 tool calls), never opens the
-repository, and never runs a command. Resolve its model in this order and
-stop at the first slug that is available:
+`full` mode only. One `generalPurpose` subagent turns the raw reviewer
+files into `normalized.json` and `candidates.json` before validation. It
+reads and writes only inside `RUN_DIR` (about 12 tool calls), never opens
+the repository, and never runs a command. Resolve its model in this order
+and stop at the first slug that is available:
 
 1. `claude-haiku-5-5-thinking-high`
 2. `gemini-3.8-flash-high`
@@ -102,39 +162,55 @@ which reviewers reported each one and at what severity, unions the
 shared. `candidates.json` carries no reviewer names; `normalized.json`
 carries them under `agreement`.
 
+In `lite` and `delta` mode, `scripts/collect.py findings` writes the same
+two files without a model: one candidate per finding, no matching. The
+validator marks duplicates with `duplicate_of` and the merge script folds
+them.
+
 ## Validator
 
 One `generalPurpose` subagent checks every candidate in `candidates.json`
 against the code and writes `verdicts.json`. A model favors findings it
-produced, so the validator is a model that is not on the Anthropic side of
-the panel:
+produced, so the validator is a non-Anthropic model that is not seated in
+the current mode. Take the first in this order that is available and not
+a reviewer in this run:
 
-1. `gpt-5.6-sol-medium`
-2. Otherwise the first available slug in `available_subagent_models` whose
+1. `gpt-5.6-sol-medium` (`full` and `lite`)
+2. `gpt-5.5-medium` (`delta`, where Sol is a reviewer)
+3. Otherwise the first available slug in `available_subagent_models` whose
    name does not start with `claude-` and that was not resolved for any
-   panel seat (in particular, not `gemini-4-argon-medium` when the `opus`
-   seat fell back to it).
-3. If none is available, run the merge with `--no-validator` (every
+   seat in this run (in particular, not `gemini-4-argon-medium` when the
+   `opus` seat fell back to it).
+4. If none is available, run the merge with `--no-validator` (every
    candidate counts as unchecked: single-reviewer rows drop, rows with two
-   or more reviewers keep their reviewers' severity) and say so in
+   or more reviewers keep their reviewers' severity; previous items take
+   the reviewers' status when they agree, else `disputed`) and say so in
    Coverage.
 
-It returns a boolean verdict per candidate. When the code confirms a
-defect but disproves a statement in its `issue` text, it returns a
-corrected `issue` instead of dropping the candidate. Above 20 candidates,
+It returns a boolean verdict per candidate, drops candidates that fall
+under `ignore.md`, and marks duplicates. When the code confirms a defect
+but disproves a statement in its `issue` text, it returns a corrected
+`issue` instead of dropping the candidate. In `delta` mode it also writes
+`previous_verdicts.json`, its own fixed / partial / not fixed status for
+every previous item, which overrides the reviewers'. Above 20 candidates,
 launch two validators in parallel with the same model, each with an `IDS`
 range and its own `OUT` file (`verdicts.1.json`, `verdicts.2.json`); the
-merge script reads every `verdicts*.json`.
+merge script reads every `verdicts*.json`, and only the first validator
+writes `previous_verdicts.json`.
 
 ## Merge script
 
 `python3 SKILL_DIR/scripts/merge.py RUN_DIR` applies the merge rules
 deterministically and costs no tokens. It reads `normalized.json`,
-`verdicts*.json`, and `changed_files.txt`; writes `merged.json`,
-`coverage.json`, and `summary.md` (Verdict, Findings table, `Deferred:`
-line, Coverage counts); and prints `summary.md`. The rules:
+`verdicts*.json`, `changed_files.txt`, and in `delta` mode
+`previous.json` and `previous_verdicts.json`; writes `merged.json`,
+`coverage.json`, `summary.md` (Verdict, Previous findings in `delta` mode,
+Findings table, `Deferred:` line, Coverage counts), and `pick_list.md`;
+and prints `summary.md` and the pick list. The rules:
 
-- One row per candidate; its fix becomes one proposal.
+- One row per candidate; its fix becomes one proposal. A candidate the
+  validator marks `duplicate_of` another is folded into it: its reviewers
+  join that row's `agreed_by`, and it counts as a duplicate.
 - Drop any row the validator returns `drop`, regardless of agreement.
 - Keep a row when two or more reviewers agree, or when exactly one
   reviewer reports it at `medium` or `high` and the validator returns a
@@ -151,21 +227,28 @@ line, Coverage counts); and prints `summary.md`. The rules:
   `high`, then `medium`, then `low`; ties by agreement count, then id.
 - At most 10 rows; the rest go on one `Deferred:` line.
 - Verdict: `not ready` when any `high` row remains, `ready` when the
-  table is empty, else `ready with fixes`.
+  table is empty, else `ready with fixes`. In `delta` mode the sentence
+  also names the previous items that are not `fixed`.
+- Pick list: `Fix:` every `high` and `medium` row plus previous items that
+  are `partial`, `disputed`, or `unchecked`; `Skip:` every `low` row
+  (`low, deferrable`) and previous items still `not_fixed` (`left unfixed
+  last round`, usually a deliberate skip). For example
+  `Fix: 1, 3, P2 / Skip: 4 (low, deferrable)`.
 
 It exits 2 with `merge_error: <reason>` on malformed input (a candidate
 without a verdict, an unknown severity or verdict, a duplicate verdict
-id). Fix the input (usually by retrying the stage that wrote it) rather
-than merging by hand.
+id, a `duplicate_of` cycle). Fix the input (usually by retrying the stage
+that wrote it) rather than merging by hand.
 
 ## Merger
 
-One `generalPurpose` subagent reads `summary.md`, `merged.json`, and
-`coverage.json`, opens the cited lines, and writes `RUN_DIR/report.md`
-with Fixes, Verify all, and the full Coverage section. It may not add,
-drop, reorder, re-grade, or reword a row. Synthesis against a fixed table
-does not need the most expensive model; resolve its slug in this order and
-stop at the first that is available:
+One `generalPurpose` subagent reads `summary.md`, `merged.json`,
+`coverage.json`, and `pick_list.md`, opens the cited lines, and writes
+`RUN_DIR/report.md` with Fixes, Verify all, the full Coverage section, and
+the Pick list as the last section. It may not add, drop, reorder, re-grade,
+or reword a row. Synthesis against a fixed table does not need the most
+expensive model; resolve its slug in this order and stop at the first that
+is available:
 
 1. `muse-spark-1.3-high`
 2. `gemini-3.8-flash-high`
@@ -178,41 +261,59 @@ chat only orchestrates.
 
 ## Run
 
-1. Create the run directory and write every input with shell redirects.
-   Set `MODE=uncommitted` only when the user asks for uncommitted changes
-   only; the default is `branch` (merge-base..HEAD plus the working tree).
+1. Pick the mode and create the run directory, writing every input with
+   shell redirects. Set `DIFF_MODE=uncommitted` only when the user asks
+   for uncommitted changes only; the default is `branch` (base..HEAD plus
+   the working tree). Set `OVERRIDE` to `full`, `delta`, or `lite` when
+   the invocation contains that word, else leave it empty.
 
    ```bash
    SKILL_DIR=~/.cursor/skills/review-ensemble
    REPO=$(git rev-parse --show-toplevel) && cd "$REPO"
-   MODE=branch
-   RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/review-ensemble.XXXXXX")
+   DIFF_MODE=branch
+   OVERRIDE=
    DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+   BRANCH=$(git branch --show-current); BRANCH=${BRANCH:-detached-$(git rev-parse --short HEAD)}
+   RUNS_DIR="$(cd "$(git rev-parse --git-common-dir)" && pwd)/review-ensemble/$(printf %s "$BRANCH" | tr '/' '_')"
    BASE=$(git merge-base HEAD "$DEFAULT_BRANCH")
-   echo "$BASE" > "$RUN_DIR/base_sha"
-   git rev-parse HEAD > "$RUN_DIR/head_sha"
-   echo "$MODE" > "$RUN_DIR/diff_mode"
-   gh pr view --json title,body,url \
-     --jq '"# " + .title + "\n\n" + .url + "\n\n" + (.body // "")' \
-     > "$RUN_DIR/intent.md" 2>/dev/null \
-     || git branch --show-current > "$RUN_DIR/intent.md"
-   find .github/copilot-instructions.md .github/instructions AGENTS.md CLAUDE.md \
-        .cursor/rules .cursor/BUGBOT.md -type f \( -name '*.md' -o -name '*.mdc' \) 2>/dev/null \
-     | while IFS= read -r f; do printf '\n## %s\n\n' "$f"; cat "$f"; done \
-     > "$RUN_DIR/instructions.md"
-   if [ "$MODE" = branch ]; then git diff "$BASE"..HEAD; fi > "$RUN_DIR/diff.patch"
-   git diff HEAD > "$RUN_DIR/worktree.patch"
-   git ls-files --others --exclude-standard > "$RUN_DIR/untracked.txt"
-   { [ "$MODE" = branch ] && git diff --name-only "$BASE"..HEAD
-     git diff --name-only HEAD
-     cat "$RUN_DIR/untracked.txt"; } | sort -u > "$RUN_DIR/changed_files.txt"
-   echo "$RUN_DIR"
+   MODE=
+   eval "$(python3 "$SKILL_DIR/scripts/select_mode.py" --runs-dir "$RUNS_DIR" \
+     --base "$BASE" --diff-mode "$DIFF_MODE" ${OVERRIDE:+--override "$OVERRIDE"})"
+   echo "Mode: ${MODE:-unknown} ($MODE_REASON)"
+   if [ -n "$MODE" ] && [ "$MODE" != none ]; then
+     [ "$MODE" = delta ] && BASE=$PREV_SHA
+     RUN_DIR="$RUNS_DIR/$(date +%Y%m%d-%H%M%S)" && mkdir -p "$RUN_DIR"
+     echo "$MODE" > "$RUN_DIR/mode"
+     echo "$MODE_REASON" > "$RUN_DIR/mode_reason"
+     echo "$BASE" > "$RUN_DIR/base_sha"
+     git rev-parse HEAD > "$RUN_DIR/head_sha"
+     echo "$DIFF_MODE" > "$RUN_DIR/diff_mode"
+     gh pr view --json title,body,url \
+       --jq '"# " + .title + "\n\n" + .url + "\n\n" + (.body // "")' \
+       > "$RUN_DIR/intent.md" 2>/dev/null \
+       || git branch --show-current > "$RUN_DIR/intent.md"
+     python3 "$SKILL_DIR/scripts/collect.py" context "$RUN_DIR"
+     if [ "$DIFF_MODE" = branch ]; then git diff "$BASE"..HEAD; fi > "$RUN_DIR/diff.patch"
+     git diff HEAD > "$RUN_DIR/worktree.patch"
+     git ls-files --others --exclude-standard > "$RUN_DIR/untracked.txt"
+     { [ "$DIFF_MODE" = branch ] && git diff --name-only "$BASE"..HEAD
+       git diff --name-only HEAD
+       cat "$RUN_DIR/untracked.txt"; } | sort -u > "$RUN_DIR/changed_files.txt"
+     if [ "$MODE" = delta ]; then
+       cp "$PREV_RUN/report.md" "$RUN_DIR/previous_report.md"
+       python3 "$SKILL_DIR/scripts/collect.py" previous "$RUN_DIR" "$PREV_RUN"
+     fi
+     echo "$RUN_DIR"
+   fi
    ```
 
-   If `gh pr view` fell back to the branch name and the user described the
-   change, append that description to `intent.md` in one short `echo`. If
-   `refs/remotes/origin/HEAD` is unset and `origin/main` does not exist,
-   ask the user for the base branch and rerun the block with it.
+   Print the `Mode:` line to the user with the override hint (see Modes).
+   If `MODE` is `none`, stop there. If it is `unknown` (`select_mode.py`
+   printed `select_error`, usually because `refs/remotes/origin/HEAD` is
+   unset and `origin/main` does not exist), ask the user for the base
+   branch and rerun the block with it. If `gh pr view` fell back to the branch name and the user
+   described the change, append that description to `intent.md` in one
+   short `echo`.
 2. Optional tools pass. If the repository documents a test or lint command
    that only reads the tree (for example `make test`, `pytest`, `ruff
    check`, `black --check`, `tsc --noEmit`) and it finishes in a few
@@ -225,11 +326,13 @@ chat only orchestrates.
    Never run a formatter, an autofix target, or anything that writes to
    the tree (`make lint/all`, `make format`, `ruff --fix`, `black .`
    without `--check`). If no such command exists or it is slow, write
-   `echo "skipped: <reason>" > "$RUN_DIR/tools.txt"` instead. The
-   normalizer turns failures inside the diff into `tools` rows.
-3. In one turn, launch all six available reviewers in parallel:
-   - Four model reviewers, `description` set to `Reviewer <short name>`,
-     each with this prompt and nothing else:
+   `echo "skipped: <reason>" > "$RUN_DIR/tools.txt"` instead. In `full`
+   mode the normalizer turns failures inside the diff into `tools` rows;
+   in `lite` and `delta` mode the reviewers report them.
+3. In one turn, launch every reviewer of the mode in parallel:
+   - The model reviewers of the mode (`full`: sonnet, sol, opus, fable;
+     `delta`: opus, sol; `lite`: opus), `description` set to
+     `Reviewer <short name>`, each with this prompt and nothing else:
 
      ```text
      Read and follow <SKILL_DIR>/prompts/reviewer.md.
@@ -237,15 +340,16 @@ chat only orchestrates.
      Write your JSON to RUN_DIR/findings.<short name>.json and reply with the one line that file asks for.
      ```
 
-   - `bugbot` with `description: "Bugbot"` and `security-review` with
-     `description: "Security Review"`. They cannot read `RUN_DIR`, so they
-     take the fixed inline form; keep the intent to the PR title or one
-     sentence:
+   - `full` mode only: `bugbot` with `description: "Bugbot"` and
+     `security-review` with `description: "Security Review"`. They cannot
+     read `RUN_DIR`, so they take the fixed inline form; keep the intent
+     to the PR title or one sentence, and add the exclusions sentence only
+     when `.cursor/review-ignore.md` exists in the repo:
 
      ```text
      Full Repository Path: <REPO>
      Diff: <"branch changes" | "uncommitted changes">
-     Custom Instructions: Intent of the change: <one line>. Treat it as a claim to verify.
+     Custom Instructions: Intent of the change: <one line>. Treat it as a claim to verify. Do not report anything listed in .cursor/review-ignore.md.
      ```
 
    In Multitask mode set `run_in_background: true` on all of them. The
@@ -260,17 +364,26 @@ chat only orchestrates.
    retry that one reviewer once with the same prompt. If Bugbot reports it
    could not compute the diff, retry it once with `Diff: natural language`
    and a `Change Description` listing each changed file. Then continue with
-   whoever returned; the normalizer lists the reviewers it found.
-5. Launch the normalizer, `description: "Normalizer"`:
+   whoever returned.
+5. Build the candidate list.
+   - `full`: launch the normalizer, `description: "Normalizer"`:
 
-   ```text
-   Read and follow <SKILL_DIR>/prompts/normalizer.md.
-   RUN_DIR=<RUN_DIR>
-   Write normalized.json and candidates.json there and reply with the one line that file asks for.
-   ```
+     ```text
+     Read and follow <SKILL_DIR>/prompts/normalizer.md.
+     RUN_DIR=<RUN_DIR>
+     Write normalized.json and candidates.json there and reply with the one line that file asks for.
+     ```
 
-   Retry once on failure; if it still fails, the merger normalizes itself
-   following the same prompt and says so in Coverage.
+     Retry once on failure; if it still fails, the merger normalizes
+     itself following the same prompt and says so in Coverage.
+   - `lite` and `delta`: run the collector:
+
+     ```bash
+     python3 "$SKILL_DIR/scripts/collect.py" findings "$RUN_DIR"
+     ```
+
+     On `collect_error: findings.<seat>.json ...`, retry that reviewer
+     once, then rerun the collector.
 6. Launch the validator, `description: "Validator"`:
 
    ```text
@@ -279,8 +392,8 @@ chat only orchestrates.
    Write your verdicts there and reply with the one line that file asks for.
    ```
 
-   Above 20 candidates (from the normalizer's reply), launch two in
-   parallel with `IDS=1-<N/2>  OUT=verdicts.1.json` and
+   Above 20 candidates (from the normalizer's or collector's reply),
+   launch two in parallel with `IDS=1-<N/2>  OUT=verdicts.1.json` and
    `IDS=<N/2+1>-<N>  OUT=verdicts.2.json`. Retry a failed validator once;
    if it still fails, run the merge with `--no-validator` and say so.
 7. Run the merge and keep its output for the final message:
@@ -290,14 +403,14 @@ chat only orchestrates.
    ```
 
    On `merge_error`, fix the stage it names (rerun the validator for a
-   missing verdict, the normalizer for a malformed candidate) and run it
-   again.
+   missing verdict or a bad `duplicate_of`, the normalizer or collector
+   for a malformed candidate) and run it again.
 8. Launch the merger, `description: "Merger"`:
 
    ```text
    Read and follow <SKILL_DIR>/prompts/merger.md.
    RUN_DIR=<RUN_DIR>  REPO=<REPO>
-   SEATS: opus=<slug or skipped>, fable=<slug or skipped>, normalizer=<slug or merger normalized>, validator=<slug or none>, merger=<slug>
+   SEATS: mode=<mode>, reviewers=<short name=slug, ... or skipped>, normalizer=<slug | collect.py | merger normalized>, validator=<slug or none>, merger=<slug>
    Write report.md there and reply with the one line that file asks for.
    ```
 
@@ -315,13 +428,14 @@ chat only orchestrates.
    {
      printf '# Review of %s @ %s\n\n' "$(basename "$REPO")" "$(git rev-parse --short "$HEAD_SHA")"
      printf -- '- Commit: `%s` %s (%s)\n' "$HEAD_SHA" "$(git log -1 --format=%s "$HEAD_SHA")" "$(git branch --show-current)"
-     printf -- '- Base: `%s` (mode: %s)\n' "$(cat "$RUN_DIR/base_sha")" "$(cat "$RUN_DIR/diff_mode")"
+     printf -- '- Base: `%s` (diff mode: %s)\n' "$(cat "$RUN_DIR/base_sha")" "$(cat "$RUN_DIR/diff_mode")"
+     printf -- '- Review mode: %s (%s)\n' "$(cat "$RUN_DIR/mode")" "$(cat "$RUN_DIR/mode_reason")"
      printf -- '- Working tree included: %s modified, %s untracked file(s)\n' "$MODIFIED" "$UNTRACKED"
      printf -- '- Diff digest: `sha256:%s` (diff.patch + worktree.patch + untracked contents)\n' "$DIGEST"
      printf -- '- Review completed: %s\n\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')"
      cat "$RUN_DIR/report.md"
    } > "$RUN_DIR/report.tmp" && mv "$RUN_DIR/report.tmp" "$RUN_DIR/report.md"
-   head -7 "$RUN_DIR/report.md"
+   head -8 "$RUN_DIR/report.md"
    ```
 
 10. Open the report twice: in the current IDE window and in TextEdit, so a
@@ -348,15 +462,37 @@ chat only orchestrates.
 
 Print exactly this and nothing more:
 
-1. The `Commit:` and `Review completed:` lines from the stamp in step 9.
-2. The `summary.md` content from step 7 (Verdict, Findings table,
-   `Deferred:` line when present, the two Coverage count lines).
-3. One line naming any reviewer that was skipped or failed, or
-   `All six reviewers reported.`
-4. `Report: <RUN_DIR>/report.md`, plus `(did not open in <cursor|textedit>)`
+1. The `Mode:` line from step 1.
+2. The `Commit:` and `Review completed:` lines from the stamp in step 9.
+3. The `summary.md` content from step 7 (Verdict, Previous findings in
+   `delta` mode, Findings table, `Deferred:` line when present, the two
+   Coverage count lines).
+4. One line naming any reviewer of the mode that was skipped or failed, or
+   `All <N> reviewers for <mode> mode reported.`
+5. `Report: <RUN_DIR>/report.md`, plus `(did not open in <cursor|textedit>)`
    when step 10 reported a non-zero exit.
+6. `Pick list: <the line from pick_list.md>`, then
+   `Reply with this line, edited as you like, to apply the fixes.`
 
 The Fixes, Verify all, and full Coverage sections live in `report.md`.
-Offer to apply the fixes next; do not apply them unasked.
+Do not apply fixes until the user replies.
 
 Never claim the panel is the best set of reviewers for this repository.
+
+## Applying the fixes
+
+When the user replies with a pick list (`Fix: 1, 3 / Skip: 2 (why)`) or
+asks to apply the fixes:
+
+1. Apply only the `Fix:` items, following their blocks in `report.md`.
+   Leave `Skip:` items alone.
+2. Before calling the work done, follow
+   `SKILL_DIR/checklists/implementer.md` (file modes, path handling,
+   secret-like test values) on the changed files, then run the repo's own
+   checks.
+3. If a Skip reason is a standing scope rule rather than a judgment about
+   this change (for example `tc_id is out of scope`), offer to append it
+   to `.cursor/review-ignore.md` so later reviews stop raising it.
+4. Do not commit, push, or post comments unless asked. A later
+   `/review-ensemble` on this branch picks `delta` mode and checks each
+   fixed item.

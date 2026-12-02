@@ -4,10 +4,14 @@ Cursor skill that reviews a diff with four models plus Bugbot and Security
 Review in parallel, normalizes and deduplicates their output with a cheap
 model, validates every candidate with an independent model, applies the
 merge rules with a script, and has a cheap merger write one deduplicated
-findings table with numbered fix proposals and a merge verdict. See
-[SKILL.md](SKILL.md) for the panel and the run steps, [prompts/](prompts/)
-for the reviewer, normalizer, validator, and merger prompts, and
-[scripts/merge.py](scripts/merge.py) for the merge rules.
+findings table with numbered fix proposals, a merge verdict, and a
+one-line `Fix: ... / Skip: ...` pick list. Second rounds and small diffs
+run cheaper modes (see below). See [SKILL.md](SKILL.md) for the panel and
+the run steps, [prompts/](prompts/) for the reviewer, normalizer,
+validator, and merger prompts, [scripts/](scripts/) for mode selection
+(`select_mode.py`), collection (`collect.py`), and the merge rules
+(`merge.py`), and [checklists/implementer.md](checklists/implementer.md)
+for the checks the implementing agent runs before asking for a review.
 
 ## Setup
 
@@ -28,6 +32,49 @@ a window always appears and the text can be copied from either. Both
 commands run outside the shell sandbox, which blocks them. The Cursor CLI
 cannot open a Markdown preview directly, so press `Cmd+Shift+V` in the
 opened tab to get the rendered view.
+
+## Modes
+
+| Mode | Picked when | Seats |
+| --- | --- | --- |
+| `full` | First review, or the change touches CI, auth, security, or certs and keys | Six reviewers, normalizer, validator |
+| `delta` | A completed earlier run exists for the branch | Opus and Sol on the commits since that run, validator; each previous finding gets fixed / partial / not fixed |
+| `lite` | First review under 150 changed lines, no sensitive paths | Opus, validator |
+
+The skill announces the mode in one line; `/review-ensemble full`,
+`delta`, or `lite` overrides it. Runs are kept per branch under
+`.git/review-ensemble/<branch>/<timestamp>/` (inside the git directory,
+so never committed, and writable from the agent sandbox, unlike
+`~/.cursor`). Each run records the reviewed commit in `head_sha`, which
+is how the next run knows it is a second round. Delete old runs with
+`rm -rf .git/review-ensemble` when they are no longer needed.
+
+Delta mode replaces the "evaluate the fixes I pushed" runs: it reviews
+only `git diff <last-reviewed-sha>..HEAD`, passes the previous report in,
+and asks each reviewer whether every previous item was fixed and whether
+the fix broke anything. The validator re-checks each answer against the
+code. It skips the normalizer because two seats rarely duplicate each
+other; the validator marks the duplicates they do produce
+(`duplicate_of`), and the merge script folds them.
+
+## Repo rules, skills, and exclusions
+
+Every reviewer reads the repo rule files in full and an index of every
+`SKILL.md` in the repository, and checks the change against the ones that
+apply (findings with category `compliance`), so no separate compliance
+pass is needed.
+
+Standing exclusions go in `.cursor/review-ignore.md` (per repo) or
+`~/.cursor/review-ignore.md` (every repo), one item per line, for
+example:
+
+```markdown
+- TestRail tc_id values are out of scope.
+```
+
+Reviewers do not report them and the validator drops any candidate that
+falls under one. When you answer a pick list with a Skip reason that is a
+standing rule, the skill offers to append it there.
 
 ## Why a panel
 
