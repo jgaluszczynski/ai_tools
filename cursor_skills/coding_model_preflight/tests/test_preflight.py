@@ -140,8 +140,11 @@ def test_weighting_and_effort_costs(config, snapshot):
     }
     assert coding["picks"][0]["score"] == 67.82
     assert planning["picks"][0]["score"] == 66.22
+    assert rec["strong_model"] == f"{ASTRA}-max"
     assert rec["selected_model"] == f"{ASTRA}-high"
     assert rec["selected"]["savings_pct"] == 62.4
+    assert rec["selected"]["score_gap"] == 3.36
+    assert rec["selected"]["score_per_dollar"] == 15.1
     assert roles(coding) == {
         "strong": f"{ASTRA}-max",
         "similarly_strong": "gemini-4-neon-xhigh",
@@ -153,6 +156,13 @@ def test_weighting_and_effort_costs(config, snapshot):
     assert coding["comparisons"][OPUS]["score"] == 56.0
     assert planning["comparisons"][OPUS]["score"] == 53.6
     for task in (coding, planning):
+        for pick in task["picks"]:
+            assert pick["score_gap"] == pytest.approx(
+                task["picks"][0]["score"] - pick["score"]
+            )
+            cost = pick["cost_per_task"]
+            assert pick["savings_pct"] == round(100 * (1 - cost / 11.36), 1)
+            assert pick["score_per_dollar"] == round(pick["score"] / cost, 2)
         first = task["comparisons"][OPUS]["upgrades"][0]
         assert first["slug"] == f"{ASTRA}-medium"
         assert first["cost_per_task"] == 1.86
@@ -232,11 +242,15 @@ def test_openrouter_only_no_fake_efforts_or_costs(config, snapshot):
         "gemini-4-neon-xhigh",
     ]
     assert all(p["cost_per_task"] is None for p in task["picks"])
+    for pick in task["picks"]:
+        assert "score_per_dollar" not in pick
+        assert "savings_pct" not in pick
 
 
 def test_no_data_uses_fallback(config):
     rec = pf.recommend(config, {"sources": {}})
     assert rec["selected_model"] == config["fallback_model"]
+    assert rec["strong_model"] is None
     assert rec["used_fallback"] and rec["confidence"] == "low"
     assert not any(task["picks"] for task in rec["tasks"].values())
 
@@ -327,7 +341,10 @@ def test_cli(snapshot, capsys):
         "vendor/new",
     }
     assert pf.main(["select"]) == 0
-    assert "$4.27/task" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "$4.27/task" in output
+    assert "15.10 pts/$" in output
+    assert "3.36 pts behind" in output
 
 
 def test_main_invalid_config_exit_code(tmp_path):

@@ -65,6 +65,13 @@ code. It skips the normalizer because two seats rarely duplicate each
 other; the validator marks the duplicates they do produce
 (`duplicate_of`), and the merge script folds them.
 
+Lite and delta collect every `findings.<seat>.json` in the run directory
+in seat-name order. Full normalization uses the same discovery rule plus
+the specialist Markdown and tool inputs. A new model seat needs no script
+change: use a unique short name matching `[A-Za-z0-9_-]+` (except `bugbot`,
+`security`, `tools`). Coverage compares files received with the expected
+seats in `SEATS`, so a missing reviewer stays visible even after a swap.
+
 ## Repo rules, skills, and exclusions
 
 Every reviewer reads the repo rule files in full and an index of every
@@ -145,6 +152,12 @@ and never sees reviewer names or agreement counts. Skip this call only
 when both new candidates and previous items are empty. The merge script
 reports `not needed` in that case, distinct from a failed validator.
 
+Lite starts with Sol Medium, delta with Neon Low then Neon Medium, and
+full with GPT-6.2 Astra Medium. Each mode can continue down the chain
+to Gemini Flash. Every fallback must be outside the actual reviewer
+families. If none qualifies, `--no-validator` drops unverified solo
+findings and Coverage records the loss of validation.
+
 With a validator in place, the merge keeps single-reviewer `medium` and
 `high` findings that survive it instead of dropping them. ReviewBench shows
 precision in a narrow band for every product and rank decided by recall, and
@@ -155,10 +168,10 @@ The validator also corrects a finding instead of dropping it when the code
 confirms the defect but disproves a statement in its text (the impact, a
 name, a location). SpotOn's `ai-pr-review` verifier does the same, on the
 reasoning that a posted finding should not carry a claim the code refutes.
-Normalization and duplicate matching run on a cheap model (Haiku, else
-Gemini Flash, else Composer) in their own subagent, and the merge itself
-is a script, so no model spends tokens matching duplicates or applying
-rules. Each subagent prompt also carries a tool-call budget; the `Task`
+Full normalization tries Haiku Medium, DeepSeek Flash, Gemini Flash,
+then Composer. If none is available, the merger fills in before validation.
+The merge script applies the decision rules. Each subagent prompt also
+carries a tool-call budget; the `Task`
 tool has no turn cap, so the budgets are advisory and any `budget reached`
 is reported in Coverage.
 
@@ -192,9 +205,12 @@ needed), which is where the pattern was borrowed from.
 
 The merger writes Fixes against a table it may not change, so it needs
 synthesis and precise edit instructions, not the panel's strongest
-reviewer. Sol Medium is the first choice, then Gemini Flash or GLM.
+reviewer. Sol Medium is the first choice, then Haiku Extra High, Haiku
+High, Gemini Flash or GLM. The parent is the last resort.
 Unlike validation, this stage cannot change any decision, so it can
-reuse a reviewer model. See [SKILL.md](SKILL.md) for exact slugs.
+reuse a reviewer model. See [support model fallbacks](SKILL.md#support-model-fallbacks)
+for exact slugs and launch failures. These are availability choices,
+not claims of measured savings.
 
 ## Why Copilot-style inputs
 

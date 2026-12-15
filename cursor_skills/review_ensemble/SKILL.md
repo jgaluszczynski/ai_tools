@@ -27,7 +27,8 @@ second round of duplicates and nits on GitHub.
 Every stage reads its inputs from a run directory on disk and writes its
 output there. The parent chat (this chat) only launches subagents, runs
 shell commands, and prints the short summary at the end; it never pastes
-file contents into a prompt and never writes the report itself. Do not
+file contents into a prompt. It writes the report only as the last
+[merger fallback](#merger). Do not
 edit code, post GitHub comments, or open a pull request unless the user
 asks for that next.
 
@@ -83,6 +84,9 @@ before launching anything, for example
 Resolve once after step 1, never for `none`. Use only exact
 `available_subagent_models` slugs. Each row is a `generalPurpose`
 subagent. Keep short names stable in filenames even when a slug changes.
+Use unique seat names matching `[A-Za-z0-9_-]+`; reserve `bugbot`,
+`security` and `tools` for non-model inputs. Include every expected seat
+in `SEATS`, even if skipped or failed.
 
 | Seat | Base slug | Modes | Policy |
 | --- | --- | --- | --- |
@@ -141,19 +145,28 @@ validator read, in every mode:
   `- TestRail tc_id values are out of scope.` Reviewers do not report them
   and the validator drops any candidate that falls under one.
 
+## Support model fallbacks
+
+For each stage below, take the first eligible slug in
+`available_subagent_models`. If launch rejects it as unavailable, advance
+in order without retrying that slug. These are availability fallbacks,
+not benchmark upgrades. Respect explicit user pins and record the actual
+slug or terminal fallback in `SEATS`. Never rerun completed stages.
+
 ## Normalizer
 
 `full` mode only. One `generalPurpose` subagent turns the raw reviewer
 files into `normalized.json` and `candidates.json` before validation. It
 reads and writes only inside `RUN_DIR` (about 12 tool calls), never opens
-the repository, and never runs a command. Resolve its model in this order
-and stop at the first slug that is available:
+the repository, and never runs a command. Try in order:
 
 1. `claude-haiku-5-5-thinking-medium`
-2. `gemini-3.8-flash-high`
-3. `composer-2.5-fast`
-4. If none is available, the merger normalizes itself and says so in
-   Coverage.
+2. `deepseek-v41-flash-1017-high`
+3. `gemini-3.8-flash-high`
+4. `composer-2.5-fast`
+5. If exhausted, use the first available [merger](#merger) model or
+   the parent to run the normalizer prompt **before** validation.
+   Record who normalized. Do not write the report until after step 7.
 
 It maps Bugbot, Security Review, and tools rows into the model schema,
 matches duplicates by underlying issue, numbers the candidates, records
@@ -162,27 +175,30 @@ which reviewers reported each one and at what severity, unions the
 shared. `candidates.json` carries no reviewer names; `normalized.json`
 carries them under `agreement`.
 
-In `lite` and `delta` mode, `scripts/collect.py findings` writes the same
-two files without a model: one candidate per finding, no matching. The
-validator marks duplicates with `duplicate_of` and the merge script folds
-them.
+In `lite` and `delta` mode, `scripts/collect.py findings` discovers
+`findings.<seat>.json` in the current run directory in seat-name order
+and writes the same two files without a model: one candidate per finding,
+no matching. The validator marks duplicates with `duplicate_of` and the
+merge script folds them.
 
 ## Validator
 
 One `generalPurpose` subagent checks every candidate in `candidates.json`
 against the code and writes `verdicts.json`. A model favors findings it
 produced, so the validator is a non-Anthropic model that is not seated in
-the current mode. Take the first available option below, excluding **all
-efforts** of each resolved reviewer model, including substitutions:
+the current mode. Start at the mode's entry below and continue down the
+list. At **every** step exclude all efforts of each resolved reviewer
+model, including substitutions. For example, a seated Neon High rules
+out both Neon Low and Neon Medium.
 
-1. `gpt-6.2-sol-medium` (normally `lite`).
-2. `gemini-4-neon-low` (normally `delta`).
-3. `gpt-6.2-astra-medium`, then `gemini-3.8-flash-high`.
-4. If none is available, run the merge with `--no-validator` (every
-   candidate counts as unchecked: single-reviewer rows drop, rows with two
-   or more reviewers keep their reviewers' severity; previous items take
-   the reviewers' status when they agree, else `disputed`) and say so in
-   Coverage.
+1. `lite`: `gpt-6.2-sol-medium`
+2. `delta`: `gemini-4-neon-low`, then `gemini-4-neon-medium`
+3. `full`: `gpt-6.2-astra-medium`, then `gemini-3.8-flash-high`
+
+If exhausted, run the merge with `--no-validator` (every candidate counts
+as unchecked: single-reviewer rows drop, rows with two or more reviewers
+keep their reviewers' severity; previous items take the reviewers' status
+when they agree, else `disputed`) and say so in Coverage.
 
 It returns a boolean verdict per candidate, drops candidates that fall
 under `ignore.md`, and marks duplicates. When the code confirms a defect
@@ -244,13 +260,14 @@ One `generalPurpose` subagent reads `summary.md`, `merged.json`,
 `RUN_DIR/report.md` with Fixes, Verify all, the full Coverage section, and
 the Pick list as the last section. It may not add, drop, reorder, re-grade,
 or reword a row. Synthesis against a fixed table does not need the most
-expensive model; resolve its slug in this order and stop at the first that
-is available:
+expensive model. Try in order:
 
 1. `gpt-6.2-sol-medium`
-2. `gemini-3.8-flash-high`
-3. `glm-5p3-high`
-4. If none is available, the parent writes `report.md` itself following
+2. `claude-haiku-5-5-thinking-xhigh`
+3. `claude-haiku-5-5-thinking-high`
+4. `gemini-3.8-flash-high`
+5. `glm-5p3-high`
+6. If none is available, the parent writes `report.md` itself following
    `SKILL_DIR/prompts/merger.md` and says so in Coverage.
 
 The chat model is never asked to switch for this skill; whatever runs the
@@ -395,8 +412,8 @@ chat only orchestrates.
      Write normalized.json and candidates.json there and reply with the one line that file asks for.
      ```
 
-     Retry once on failure; if it still fails, the merger normalizes
-     itself following the same prompt and says so in Coverage.
+     Retry a failed run once; if it still fails, use the terminal
+     [normalizer fallback](#normalizer) with the same prompt.
    - `lite` and `delta`: run the collector:
 
      ```bash
@@ -435,7 +452,7 @@ chat only orchestrates.
    ```text
    Read and follow <SKILL_DIR>/prompts/merger.md.
    RUN_DIR=<RUN_DIR>  REPO=<REPO>
-   SEATS: mode=<mode>, reviewers=<short name=slug, ... or skipped>, normalizer=<slug | collect.py | merger normalized>, validator=<slug or none>, merger=<slug>
+   SEATS: mode=<mode>, reviewers=<each short name=slug, type, skipped or failed>, normalizer=<slug | collect.py | parent>, validator=<slug | not needed | none>, merger=<slug | parent>
    Write report.md there and reply with the one line that file asks for.
    ```
 

@@ -125,13 +125,22 @@ python3 scripts/preflight.py select --json --compare \
    result, or no measured planner: stay on the current chat, keep panel
    bases, record `Preflight: unavailable` and explain why. If the planner
    slug isn't available, stay on the current chat and inherit for Phase 3.
-4. One gate, one question batch. If a measured recommendation differs
-   from the current chat or the chat slug is unknown, ask whether to
-   continue or stop for a switch (echo the task for resuming). Skip this
-   when the user named a model. For missing or conflicting panel seats,
-   ask once whether to skip or use a named, available independent
-   alternative. If continuing, recheck seats against the actual author.
-   Never silently replace a user pin.
+4. **One gate, one question batch.** With fresh measured data and no
+   planner pin, show the resolved planner as the default alongside
+   `strong`, `best_value` and `cost_efficient` from `tasks.planning.picks`
+   by role. Include `budget` only on explicit request. Never use the
+   top-level coding picks. Group identical slugs and show only available
+   choices: planning score, gap to strong, USD/task and savings vs strong
+   when priced. For a default outside the tiers use its comparison or
+   upgrade row. Tiers are user options, not automatic replacements.
+   - If the default differs from the chat or its slug is unknown, offer
+     to continue here or stop for a switch to the default or a named tier.
+     On a switch, echo the task and chosen slug for resuming. Don't ask
+     for a switch when the planner is pinned or preflight is unavailable.
+   - Include panel conflicts in the same batch: offer to skip or use a
+     named, available independent alternative. Check conflicts for each
+     offered author and recheck against the actual author before launch.
+     Never silently replace a user pin.
 5. Record the chosen planner (`base`, `upgrade`, `user` or `current`),
    confidence, snapshot age, any `note` and actual reviewer slugs. For
    each upgrade note both scores and costs. Never present benchmark

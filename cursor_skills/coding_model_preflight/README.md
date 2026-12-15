@@ -33,9 +33,16 @@ are point values, not ranks. The mix is a preference, not a probability.
 | `budget` | Cheapest within 12 points; opt-in for low-risk work. |
 
 All ranks including the runner-up compete in every price band. Equal costs
-prefer higher scores; roles may coincide. `savings_pct` is relative to
-`strong`. `output_price_per_million` is metadata only: it is neither a
-task cost nor an estimate of Cursor billing.
+prefer higher scores; roles may coincide. The top-level `selected_model`
+and `strong_model` are coding shortcuts. `strong_model` is null without
+coding scores. For planning, read `tasks.planning.picks` by `role`.
+
+Every pick has `score_gap` (points behind that task's `strong`). Priced
+picks also report `savings_pct` relative to `strong` (negative means more
+expensive) and `score_per_dollar` (score divided by `cost_per_task`).
+The ratio is descriptive: a very cheap model can score well per dollar
+and still miss the quality floor. Neither metric uses token prices.
+`output_price_per_million` is metadata only, not a task cost or a bill.
 
 `--compare` is stricter. For each supplied base, `comparisons[slug]`
 lists `upgrades` in score order with **no score loss** and at least

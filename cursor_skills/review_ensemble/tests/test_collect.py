@@ -157,6 +157,43 @@ def test_findings_numbers_candidates_and_records_previous(tmp_path):
     assert reply == "collected: 3 candidates from lead, sol, 1 previous items"
 
 
+def test_findings_discovers_seats_in_stable_order(tmp_path):
+    (tmp_path / "previous.json").write_text(
+        json.dumps([{"label": "P1", "reviewer_status": {}}])
+    )
+    write_findings(tmp_path, "new-seat_2", [finding()])
+    write_findings(
+        tmp_path,
+        "astra",
+        [finding()],
+        previous=[{"label": "P1", "status": "partial", "evidence": "line 8"}],
+    )
+    ignored = ("findings.bugbot.md", "findings..json", "findings.x.old.json")
+    for name in ignored:
+        (tmp_path / name).write_text("not a model response")
+    (tmp_path / "findings.dir.json").mkdir()
+
+    collect.cmd_findings(tmp_path)
+
+    normalized = json.loads((tmp_path / "normalized.json").read_text())
+    assert normalized["reviewers"] == ["astra", "new-seat_2"]
+    assert normalized["agreement"]["1"][0]["reviewer"] == "astra"
+    assert normalized["agreement"]["2"][0]["reviewer"] == "new-seat_2"
+    previous = json.loads((tmp_path / "previous.json").read_text())
+    assert previous[0]["reviewer_status"]["astra"]["status"] == "partial"
+    candidates = json.loads((tmp_path / "candidates.json").read_text())
+    assert all("reviewer" not in c for c in candidates)
+    assert "new-seat_2" not in json.dumps(candidates)
+
+
+def test_invalid_new_seat_is_not_silently_dropped(tmp_path):
+    write_findings(tmp_path, "lead", [])
+    write_findings(tmp_path, "custom", "invalid")
+    with pytest.raises(collect.CollectError, match="findings.custom.json"):
+        collect.cmd_findings(tmp_path)
+    assert not (tmp_path / "normalized.json").exists()
+
+
 @pytest.mark.parametrize(
     "bad",
     [

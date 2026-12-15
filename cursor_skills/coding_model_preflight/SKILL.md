@@ -24,7 +24,8 @@ python3 scripts/preflight.py select --json
    - `tasks.planning` for analysis, architecture, and plan writing before
      code. Plan-then-implement work uses planning for the plan and coding for
      the edits.
-2. Choose by `role`, not array position. `strong` is the score ceiling;
+2. Choose by `role` in that task's `picks`, not array position. `strong`
+   is the score ceiling (`strong_model` at the top level is coding only);
    `similarly_strong` or `next_best` is the runner-up. The value tiers
    minimize dollars per CursorBench task within a quality margin of `strong`:
    - `best_value` (4 points): default for substantial work. `selected_model`
@@ -36,10 +37,12 @@ python3 scripts/preflight.py select --json
 3. Use exact slugs in `available_subagent_models`. If unavailable, try the
    next tighter value tier, then `strong`, then the runner-up. Do not
    guess a successor, launch a duplicate seat or override a user choice.
-4. Give the recommendation and comparison to `strong` once: score, cost
-   per benchmark task, `savings_pct`, confidence, weights, snapshot age
-   and any `note`. Combine repeated slugs. These are proxies, not review
-   recall or a bill. Do not ask to switch chats for routine savings.
+4. Compare the recommendation to `strong` once: `score`, `score_gap`
+   (points behind), `cost_per_task`, `savings_pct`, confidence, weights,
+   snapshot age and any `note`. When presenting tiers, group roles sharing
+   a slug. `score_per_dollar` is context, never a ranking rule. These are
+   proxies, not review recall or a bill. Do not ask to switch chats for
+   routine savings.
 5. With stale, failed, single-source or fallback data, disclose the limit;
    don't automatically change an existing model. No price means no
    savings claim. Pass the resolved slug to delegated work.

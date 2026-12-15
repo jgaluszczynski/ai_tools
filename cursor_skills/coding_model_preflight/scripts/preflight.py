@@ -435,27 +435,35 @@ def build_picks(ranked, config):
     if not ranked:
         return []
     top = ranked[0]
-    picks = [dict(top, role="strong")]
+
+    def pick(row, role):
+        gap = round(top["score"] - row["score"], 6)
+        result = dict(row, role=role, score_gap=gap)
+        cost = row["cost_per_task"]
+        if cost and top["cost_per_task"]:
+            savings = 1 - cost / top["cost_per_task"]
+            result["savings_pct"] = round(100 * savings, 1)
+            result["score_per_dollar"] = round(row["score"] / cost, 2)
+        return result
+
+    picks = [pick(top, "strong")]
     if len(ranked) > 1:
         second = ranked[1]
-        gap = top["score"] - second["score"]
+        gap = round(top["score"] - second["score"], 6)
         close = gap <= config["near_tie_margin"]
-        picks.append(
-            dict(second, role="similarly_strong" if close else "next_best")
-        )
-    if top["cost_per_task"] is None:
+        role = "similarly_strong" if close else "next_best"
+        picks.append(pick(second, role))
+    if not top["cost_per_task"]:
         return picks
+    priced = [r for r in ranked if r["cost_per_task"]]
     for role in ("best_value", "cost_efficient", "budget"):
         floor = round(top["score"] - config["cost_margins"][role], 6)
         # Stable min keeps the strongest model at equal cost, including #2.
         choice = min(
-            (r for r in ranked if r["score"] >= floor),
+            (r for r in priced if r["score"] >= floor),
             key=lambda r: r["cost_per_task"],
         )
-        savings = 1 - choice["cost_per_task"] / top["cost_per_task"]
-        picks.append(
-            dict(choice, role=role, savings_pct=round(100 * savings, 1))
-        )
+        picks.append(pick(choice, role))
     return picks
 
 
@@ -565,6 +573,7 @@ def recommend(config, snapshot, compare=()):
         "selected_model": selected["slug"]
         if selected
         else config["fallback_model"],
+        "strong_model": picks[0]["slug"] if picks else None,
         "selected": selected,
         "confidence": coding["confidence"],
         "tasks": tasks,
@@ -594,10 +603,14 @@ def format_human(rec):
             lines.append(entry["note"])
         for pick in entry["picks"]:
             line = f"  {pick['role']}: {pick['slug']} {pick['score']:.2f}"
+            if pick["score_gap"]:
+                line += f" ({pick['score_gap']:.2f} pts behind strong)"
             if pick["cost_per_task"] is not None:
                 line += f" ${pick['cost_per_task']:.2f}/task"
-            if "savings_pct" in pick:
-                line += f" ({pick['savings_pct']}% below strong cost)"
+            if "score_per_dollar" in pick:
+                line += f" ({pick['score_per_dollar']:.2f} pts/$)"
+                if pick["role"] != "strong":
+                    line += f" savings vs strong: {pick['savings_pct']}%"
             lines.append(line)
         for slug, comparison in entry.get("comparisons", {}).items():
             upgrades = ", ".join(r["slug"] for r in comparison["upgrades"])
