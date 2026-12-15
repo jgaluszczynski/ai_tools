@@ -124,7 +124,7 @@ def test_findings_numbers_candidates_and_records_previous(tmp_path):
     (tmp_path / "tools.txt").write_text("command: make test\nok\n")
     write_findings(
         tmp_path,
-        "opus",
+        "lead",
         [finding(), finding(severity="high")],
         previous=[{"label": "P1", "status": "fixed", "evidence": "line 3"}],
         declined=["style nit"],
@@ -140,21 +140,21 @@ def test_findings_numbers_candidates_and_records_previous(tmp_path):
     reply = collect.cmd_findings(tmp_path)
 
     normalized = json.loads((tmp_path / "normalized.json").read_text())
-    assert normalized["reviewers"] == ["opus", "sol"]
+    assert normalized["reviewers"] == ["lead", "sol"]
     assert [c["id"] for c in normalized["candidates"]] == [1, 2, 3]
     assert normalized["agreement"]["3"] == [
         {"reviewer": "sol", "severity": "medium"}
     ]
     assert normalized["budget_reached"] == ["sol"]
     assert normalized["tools"] == "command: make test"
-    assert normalized["declined_shared"] == ["opus: style nit"]
+    assert normalized["declined_shared"] == ["lead: style nit"]
     candidates = json.loads((tmp_path / "candidates.json").read_text())
-    assert not {"opus", "sol"} & set(json.dumps(candidates).split('"'))
+    assert not {"lead", "sol"} & set(json.dumps(candidates).split('"'))
     previous = json.loads((tmp_path / "previous.json").read_text())
     assert previous[0]["reviewer_status"] == {
-        "opus": {"status": "fixed", "evidence": "line 3"}
+        "lead": {"status": "fixed", "evidence": "line 3"}
     }
-    assert reply == "collected: 3 candidates from opus, sol, 1 previous items"
+    assert reply == "collected: 3 candidates from lead, sol, 1 previous items"
 
 
 @pytest.mark.parametrize(
@@ -174,7 +174,7 @@ def test_findings_malformed_is_error(tmp_path, capsys, bad):
     (tmp_path / "previous.json").write_text(
         json.dumps([{"label": "P1", "reviewer_status": {}}])
     )
-    (tmp_path / "findings.opus.json").write_text(json.dumps(bad))
+    (tmp_path / "findings.lead.json").write_text(json.dumps(bad))
     assert collect.main(["findings", str(tmp_path)]) == 2
     assert "collect_error:" in capsys.readouterr().err
     assert not (tmp_path / "normalized.json").exists()

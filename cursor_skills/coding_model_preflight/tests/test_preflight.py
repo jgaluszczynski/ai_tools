@@ -1,11 +1,11 @@
-"""Tests for coding model preflight."""
+"""Offline tests for the two benchmark adapters, model policy and cache."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -13,641 +13,324 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-import preflight  # noqa: E402
+import preflight as pf  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+ASTRA = "gpt-6.3-astra"
+SOL = "gpt-6.2-sol"
+OPUS = "claude-opus-5-5-medium"
 
 
 @pytest.fixture
 def config():
-    return preflight.load_config(CONFIG_PATH)
+    return pf.load_config(pf.DEFAULT_CONFIG_PATH)
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected network request")
+
+    monkeypatch.setattr(pf, "http_get", unexpected)
 
 
 @pytest.fixture
-def openrouter_payload():
-    return json.loads((FIXTURES / "openrouter_coding.json").read_text())
+def snapshot(config, monkeypatch):
+    rows = [
+        ("openai/gpt-6.3-astra-20261211", 68, 64),
+        ("openai/gpt-6.2-sol-20261117", 61, 57),
+        ("google/gemini-4-neon-20261118", 67, 62),
+        ("anthropic/claude-opus-5.5-20260921", 65, 59),
+        ("anthropic/claude-sonnet-5.5-20260928", 59, 55),
+        ("vendor/new", 85, 82),
+    ]
 
-
-@pytest.fixture
-def aistupidlevel_payload():
-    return json.loads((FIXTURES / "aistupidlevel.json").read_text())
-
-
-@pytest.fixture
-def tmp_cache(tmp_path, monkeypatch):
-    cache_root = tmp_path / "cache"
-    monkeypatch.setattr(preflight, "cache_dir", lambda: cache_root)
-    monkeypatch.setattr(
-        preflight, "cache_path", lambda: cache_root / "snapshot.json"
-    )
-    return cache_root
-
-
-def test_load_config_valid(config):
-    assert config["fallback_model"] == "claude-opus-5-thinking-high"
-    assert len(config["models"]) == 12
-
-
-def test_load_config_missing_key(tmp_path):
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"models": []}))
-    with pytest.raises(preflight.ConfigError):
-        preflight.load_config(bad)
-
-
-def test_load_config_duplicate_slug(tmp_path):
-    bad = tmp_path / "dup.json"
-    bad.write_text(
-        json.dumps(
+    def fetch(url, timeout, max_bytes, headers=None):
+        if url == pf.CURSORBENCH_URL:
+            assert headers is None
+            return (FIXTURES / "cursorbench.html").read_bytes()
+        assert url == pf.OPENROUTER_URL
+        assert headers == {"Authorization": "Bearer test"}
+        data = [
             {
-                "fallback_model": "a",
-                "near_tie_margin": 2.0,
-                "cost_quality_margin": 5.0,
-                "soft_ttl_hours": 12,
-                "hard_ttl_hours": 72,
-                "timeout_seconds": 10,
-                "max_body_bytes": 1000,
-                "models": [
-                    {"slug": "a", "enabled": True},
-                    {"slug": "a", "enabled": True},
-                ],
+                "model_permaslug": name,
+                "coding_index": None,
+                "engineering_index": eng,
+                "intelligence_index": iq,
             }
-        )
-    )
-    with pytest.raises(preflight.ConfigError, match="Duplicate"):
-        preflight.load_config(bad)
+            for name, eng, iq in rows
+        ]
+        return json.dumps({"data": data}).encode()
+
+    monkeypatch.setattr(pf, "http_get", fetch)
+    return pf.refresh_cache(config, None)
 
 
-def test_fetch_openrouter_parses_fixture(openrouter_payload, monkeypatch):
-    def fake_get(url, timeout, max_bytes, headers=None):
-        return json.dumps(openrouter_payload).encode()
+def roles(task):
+    return {p["role"]: p["slug"] for p in task["picks"]}
 
-    monkeypatch.setattr(preflight, "http_get", fake_get)
-    records, as_of = preflight.fetch_openrouter("key", 10, 100000)
-    assert len(records) == 4
-    assert records[0].external_id == "anthropic/claude-opus-5"
-    assert records[0].coding_score == 69.4
-    assert records[0].intelligence_score == 70.0
-    assert records[0].output_price_per_million == pytest.approx(75.0)
+
+def test_config_maps_real_efforts(config):
+    mapping = {name: slug for slug, name, _ in pf.mappings(config)}
+    assert mapping["Gemini 4 Neon Extra High"] == "gemini-4-neon-xhigh"
+    assert mapping["Haiku 5.5 Medium"] == "claude-haiku-5-5-thinking-medium"
+    assert mapping["GPT-6.2 Sol Medium"] == f"{SOL}-medium"
+    assert config["fallback_model"] in mapping.values()
+
+
+@pytest.mark.parametrize("key", ["cursorbench_weight", "min_savings"])
+@pytest.mark.parametrize("bad", [-0.1, 0, 1, 1.1])
+def test_invalid_fractions(config, key, bad, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({**config, key: bad}))
+    with pytest.raises(pf.ConfigError, match=key):
+        pf.load_config(path)
+
+
+def test_duplicate_slug(config, tmp_path):
+    config["models"].append(config["models"][0])
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    with pytest.raises(pf.ConfigError, match="Duplicate"):
+        pf.load_config(path)
+
+
+def test_cursorbench_table_not_just_chart(snapshot):
+    rows = snapshot["sources"]["cursorbench"]["records"]
+    assert rows["GPT-6.3 Astra Max"] == {"score": 67.7, "cost_per_task": 11.36}
+    assert rows["Sonnet 5.5 High"]["cost_per_task"] == 1.41
+    assert "New & Unknown" in rows
+    assert "Invalid cost" not in rows
+    assert "Invalid score" not in rows
+
+
+def test_openrouter_indices_and_token_price(monkeypatch):
+    body = (FIXTURES / "openrouter_coding.json").read_bytes()
+    monkeypatch.setattr(pf, "http_get", lambda *a, **k: body)
+    rows, as_of = pf.fetch_openrouter("test", 10, 100000)
+    assert len(rows) == 4
+    assert rows["anthropic/claude-opus-5"] == {
+        "coding_index": 69.4,
+        "intelligence_index": 70.0,
+        "output_price_per_million": 75.0,
+    }
     assert as_of == "2026-09-11T09:00:00.000Z"
 
 
-def test_fetch_openrouter_not_configured():
-    with pytest.raises(preflight.SourceError) as exc:
-        preflight.fetch_openrouter(None, 10, 1000)
-    assert exc.value.kind == "not_configured"
+@pytest.mark.parametrize("body", [b"not a table", b"{}", b'{"data":[]}'])
+def test_bad_schema_fails_closed(monkeypatch, body):
+    monkeypatch.setattr(pf, "http_get", lambda *a, **k: body)
+    with pytest.raises(pf.SourceError):
+        pf.fetch_cursorbench(10, 10000)
+    with pytest.raises(pf.SourceError):
+        pf.fetch_openrouter("test", 10, 10000)
 
 
-def test_fetch_aistupidlevel_parses_fixture(aistupidlevel_payload, monkeypatch):
-    def fake_get(url, timeout, max_bytes, headers=None):
-        return json.dumps(aistupidlevel_payload).encode()
-
-    monkeypatch.setattr(preflight, "http_get", fake_get)
-    records, cached_at = preflight.fetch_aistupidlevel(10, 100000)
-    assert len(records) == 5
-    assert all(r.source == "aistupidlevel" for r in records)
-
-
-def test_exact_mapping_and_exclusion(config):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="anthropic/claude-opus-5-20260723",
-                            display_name="Claude Opus 5",
-                            coding_score=69.4,
-                        )
-                    ]
-                ),
-            },
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
+def test_weighting_and_effort_costs(config, snapshot):
+    rec = pf.recommend(config, snapshot, [OPUS])
+    coding, planning = (rec["tasks"][k] for k in pf.TASKS)
+    assert coding["weights"] == {"cursorbench": 0.6, "engineering_index": 0.4}
+    assert "proxy" in coding["note"]
+    assert planning["weights"] == {
+        "cursorbench": 0.6,
+        "intelligence_index": 0.4,
     }
-    candidates, exclusions, has_primary = preflight.build_candidates(
-        config, snapshot
-    )
-    slugs = {c.slug for c in candidates}
-    assert "claude-opus-5-thinking-high" in slugs
-    assert "composer-2.5-fast" not in slugs
-    assert any(e["slug"] == "composer-2.5-fast" for e in exclusions)
+    assert coding["picks"][0]["score"] == 67.82
+    assert planning["picks"][0]["score"] == 66.22
+    assert rec["selected_model"] == f"{ASTRA}-high"
+    assert rec["selected"]["savings_pct"] == 62.4
+    assert roles(coding) == {
+        "strong": f"{ASTRA}-max",
+        "similarly_strong": "gemini-4-neon-xhigh",
+        "best_value": f"{ASTRA}-high",
+        "cost_efficient": f"{ASTRA}-medium",
+        "budget": f"{SOL}-high",
+    }
+    assert roles(planning)["next_best"] == "gemini-4-neon-xhigh"
+    assert coding["comparisons"][OPUS]["score"] == 56.0
+    assert planning["comparisons"][OPUS]["score"] == 53.6
+    for task in (coding, planning):
+        first = task["comparisons"][OPUS]["upgrades"][0]
+        assert first["slug"] == f"{ASTRA}-medium"
+        assert first["cost_per_task"] == 1.86
 
 
-def test_ranking_prefers_higher_score_and_asl_breaks_exact_ties():
-    candidates = [
-        preflight.Candidate("b-model", 68.0, 70, None, ["openrouter"]),
-        preflight.Candidate("a-model", 68.5, 65, None, ["openrouter"]),
-        preflight.Candidate("c-model", 60.0, 80, None, ["openrouter"]),
-        preflight.Candidate("tie-low-asl", 68.0, 10, None, ["openrouter"]),
+def test_coding_index_when_available_and_distinct_planning(config, snapshot):
+    aa = snapshot["sources"]["openrouter"]["records"]
+    for key, row in aa.items():
+        row["coding_index"] = 90 if "sol-" in key else 50
+    rec = pf.recommend(config, snapshot)
+    coding = rec["tasks"]["coding"]
+    assert coding["weights"] == {"cursorbench": 0.6, "coding_index": 0.4}
+    assert roles(coding)["strong"] == f"{SOL}-high"
+    assert roles(rec["tasks"]["planning"])["strong"] == f"{ASTRA}-max"
+
+
+def test_no_mixed_score_scales(config, snapshot):
+    aa = snapshot["sources"]["openrouter"]["records"]
+    del aa["openai/gpt-6.3-astra-20261211"]["engineering_index"]
+    task = pf.recommend(config, snapshot)["tasks"]["coding"]
+    assert roles(task)["strong"] == "gemini-4-neon-xhigh"
+    assert "missing engineering_index" in task["note"]
+
+
+def test_second_is_eligible_and_price_ties_prefer_quality(config):
+    ranked = [
+        {"slug": "top", "score": 80, "cost_per_task": 10},
+        {"slug": "second", "score": 76, "cost_per_task": 2},
+        {"slug": "third", "score": 75, "cost_per_task": 2},
+        {"slug": "weak", "score": 67.99, "cost_per_task": 0.01},
     ]
-    ranked = preflight.rank_candidates(candidates, "coding")
-    assert [c.slug for c in ranked] == [
-        "a-model",
-        "b-model",
-        "tie-low-asl",
-        "c-model",
+    picks = pf.build_picks(ranked, config)
+    assert [p["slug"] for p in picks[2:]] == ["second"] * 3
+
+
+def test_exact_swap_threshold_and_no_quality_trade(config):
+    rows = [
+        dict(slug=slug, family=slug, score=score, cost_per_task=cost)
+        for slug, score, cost in [
+            ("expensive", 95, 8.01),
+            ("better", 90, 7),
+            ("base", 80, 10),
+            ("equal", 80, 8),
+            ("weaker", 79.99, 1),
+        ]
+    ]
+    result = pf.compare_seats(rows, ["base", "missing"], config["min_savings"])
+    assert "missing" not in result
+    assert [r["slug"] for r in result["base"]["upgrades"]] == [
+        "better",
+        "equal",
     ]
 
-    picks = preflight.build_picks(
-        ranked, "coding", near_tie_margin=2.0, cost_quality_margin=5.0
-    )
-    assert picks[0]["slug"] == "a-model"
-    assert picks[0]["reason"] == "highest coding score"
-    assert picks[1]["slug"] == "b-model"
-    assert picks[1]["role"] == "similarly_strong"
-    assert picks[1]["reason"] == "0.5 points below strong"
+
+def test_no_key_keyless_cursorbench(config, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    body = (FIXTURES / "cursorbench.html").read_bytes()
+    monkeypatch.setattr(pf, "http_get", lambda *args: body)
+    snapshot = pf.refresh_cache(config, None)
+    rec = pf.recommend(config, snapshot, [OPUS])
+    assert rec["sources"]["openrouter"]["status"] == "not_configured"
+    assert rec["confidence"] == "medium"
+    assert rec["tasks"]["coding"]["weights"] == {"cursorbench": 1}
+    assert rec["tasks"]["coding"]["comparisons"] == {}
+    assert rec["tasks"]["planning"]["confidence"] == "low"
+    assert not rec["used_fallback"]
 
 
-def test_fallback_source_only_medium_confidence(config, tmp_cache):
-    now = datetime.now(timezone.utc)
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": now.isoformat(),
-        "sources": {
-            "openrouter": {"status": "not_configured", "records": []},
-            "aistupidlevel": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="aistupidlevel",
-                            external_id="claude-opus-5",
-                            display_name="claude-opus-5",
-                            coding_score=65.0,
-                        )
-                    ]
-                ),
-            },
-        },
-    }
-    rec = preflight.recommend(config, snapshot)
-    assert rec.selected_model == "claude-opus-5-thinking-high"
-    assert rec.confidence == "medium"
-    planning = rec.tasks["planning"]
-    assert planning["confidence"] == "low"
-    assert "coding-heavy" in planning["note"]
-    assert planning["picks"][0]["slug"] == "claude-opus-5-thinking-high"
+def test_openrouter_only_no_fake_efforts_or_costs(config, snapshot):
+    del snapshot["sources"]["cursorbench"]
+    task = pf.recommend(config, snapshot, [OPUS])["tasks"]["coding"]
+    assert task["weights"] == {"engineering_index": 1}
+    assert task["confidence"] == "medium"
+    assert task["comparisons"] == {}
+    assert list(roles(task).values()) == [
+        f"{ASTRA}-max",
+        "gemini-4-neon-xhigh",
+    ]
+    assert all(p["cost_per_task"] is None for p in task["picks"])
 
 
-def test_no_data_uses_fallback(config, tmp_cache):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {"status": "not_configured", "records": []},
-            "aistupidlevel": {"status": "http", "records": []},
-        },
-    }
-    rec = preflight.recommend(config, snapshot)
-    assert rec.selected_model == config["fallback_model"]
-    assert rec.confidence == "low"
-    assert rec.used_fallback is True
-    assert rec.tasks["coding"]["picks"] == []
-    assert rec.tasks["planning"]["picks"] == []
+def test_no_data_uses_fallback(config):
+    rec = pf.recommend(config, {"sources": {}})
+    assert rec["selected_model"] == config["fallback_model"]
+    assert rec["used_fallback"] and rec["confidence"] == "low"
+    assert not any(task["picks"] for task in rec["tasks"].values())
 
 
-def test_fresh_cache_skips_refresh(config, tmp_cache, monkeypatch):
-    now = datetime.now(timezone.utc).isoformat()
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": now,
-        "sources": {
-            "openrouter": {"status": "ok", "records": []},
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
-    }
-    preflight.write_cache(snapshot)
-
-    called = {"refresh": False}
-
-    def fake_refresh(cfg, snap, *, force=False):
-        called["refresh"] = True
-        return snap
-
-    monkeypatch.setattr(preflight, "refresh_cache", fake_refresh)
-    preflight.ensure_snapshot(config, force_refresh=False)
-    assert called["refresh"] is False
-
-
-def test_stale_cache_triggers_refresh(config, tmp_cache, monkeypatch):
-    old = (datetime.now(timezone.utc) - timedelta(hours=20)).isoformat()
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": old,
-        "sources": {
-            "openrouter": {"status": "ok", "records": []},
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
-    }
-    preflight.write_cache(snapshot)
-
-    called = {"refresh": False}
-
-    def fake_refresh(cfg, snap, *, force=False):
-        called["refresh"] = True
-        snap = dict(snap or snapshot)
-        snap["generated_at"] = datetime.now(timezone.utc).isoformat()
-        return snap
-
-    monkeypatch.setattr(preflight, "refresh_cache", fake_refresh)
-    preflight.ensure_snapshot(config, force_refresh=False)
-    assert called["refresh"] is True
-
-
-def test_refresh_keeps_prior_records_on_source_failure(
-    config, tmp_cache, monkeypatch
+def test_partial_failure_preserves_age_then_expires(
+    config, snapshot, monkeypatch
 ):
-    prior = preflight.records_to_json(
-        [
-            preflight.Record(
-                source="openrouter_artificial_analysis",
-                external_id="anthropic/claude-opus-5-20260723",
-                display_name="Claude Opus 5",
-                coding_score=69.0,
-            )
-        ]
-    )
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {"status": "ok", "records": prior},
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
-    }
+    cb = snapshot["sources"]["cursorbench"]
+    cb["fetched_at"] = (pf.utc_now() - timedelta(hours=20)).isoformat()
 
-    def fail_openrouter(*args, **kwargs):
-        raise preflight.SourceError("timeout", "timed out")
+    def fail(*args):
+        raise pf.SourceError("timeout")
 
-    monkeypatch.setattr(preflight, "fetch_openrouter", fail_openrouter)
-    monkeypatch.setattr(
-        preflight,
-        "fetch_aistupidlevel",
-        lambda *a, **k: (
-            [
-                preflight.Record(
-                    source="aistupidlevel",
-                    external_id="gpt-5.5",
-                    display_name="gpt-5.5",
-                    coding_score=68.0,
-                )
-            ],
-            "2026-09-11T00:00:00Z",
-        ),
-    )
-
-    updated = preflight.refresh_cache(config, snapshot, force=True)
-    or_records = updated["sources"]["openrouter"]["records"]
-    assert len(or_records) == 1
-    assert updated["sources"]["openrouter"]["status"] == "timeout"
-    assert updated["sources"]["aistupidlevel"]["status"] == "ok"
+    monkeypatch.setattr(pf, "fetch_cursorbench", fail)
+    updated = pf.refresh_cache(config, snapshot)
+    rec = pf.recommend(config, updated, [OPUS])
+    assert rec["sources"]["cursorbench"]["status"] == "timeout"
+    assert rec["cache"]["age_hours"] == 20
+    assert rec["cache"]["used_stale_data"]
+    assert rec["tasks"]["coding"]["comparisons"] == {}
+    assert rec["selected"]["cost_per_task"] == 4.27
+    cb["fetched_at"] = (pf.utc_now() - timedelta(hours=73)).isoformat()
+    expired = pf.recommend(config, updated)
+    assert not expired["sources"]["cursorbench"]["usable"]
+    assert expired["selected"]["cost_per_task"] is None
 
 
-def test_failed_refresh_preserves_freshness_and_confidence(
-    config, tmp_cache, monkeypatch
-):
-    old = (datetime.now(timezone.utc) - timedelta(hours=20)).isoformat()
-    prior = preflight.records_to_json(
-        [
-            preflight.Record(
-                source="openrouter_artificial_analysis",
-                external_id="anthropic/claude-opus-5-20260723",
-                display_name="Claude Opus 5",
-                coding_score=69.0,
-            )
-        ]
-    )
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": old,
-        "sources": {
-            "openrouter": {"status": "ok", "records": prior},
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
-    }
+def test_recent_fetch_does_not_revive_expired_upstream_data(config, snapshot):
+    old = pf.utc_now() - timedelta(hours=73)
+    snapshot["sources"]["openrouter"]["as_of"] = old.isoformat()
+    rec = pf.recommend(config, snapshot, [OPUS])
+    assert rec["sources"]["openrouter"]["usable"] is False
+    assert rec["tasks"]["coding"]["weights"] == {"cursorbench": 1}
+    assert rec["tasks"]["coding"]["comparisons"] == {}
 
-    def fail_all(*args, **kwargs):
-        raise preflight.SourceError("timeout", "timed out")
 
-    monkeypatch.setattr(preflight, "fetch_openrouter", fail_all)
-    monkeypatch.setattr(preflight, "fetch_aistupidlevel", fail_all)
-    updated = preflight.refresh_cache(config, snapshot, force=True)
+def test_read_only_cache_keeps_live_results(config, snapshot, monkeypatch):
+    def denied(_):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(pf, "write_cache", denied)
+    result = pf.refresh_cache(config, None)
+    assert pf.recommend(config, result)["selected_model"] == f"{ASTRA}-high"
+
+
+def test_cache_ttl_and_all_failed_refresh(config, snapshot, monkeypatch):
+    def fail(*args):
+        raise pf.SourceError("timeout")
+
+    monkeypatch.setattr(pf, "fetch_cursorbench", fail)
+    monkeypatch.setattr(pf, "fetch_openrouter", fail)
+    assert pf.ensure_snapshot(config) == snapshot
+    old = (pf.utc_now() - timedelta(hours=20)).isoformat()
+    snapshot["generated_at"] = old
+    pf.write_cache(snapshot)
+    updated = pf.ensure_snapshot(config)
     assert updated["generated_at"] == old
-    rec = preflight.recommend(config, updated)
-    assert rec.cache["used_stale_data"] is True
-    assert rec.confidence in ("medium", "low")
+    assert all(s["status"] == "timeout" for s in updated["sources"].values())
+    assert not list(pf.cache_path().parent.glob("*.tmp"))
 
 
-def test_per_slug_asl_fallback_when_openrouter_unmatched(config):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="anthropic/claude-opus-5-20260723",
-                            display_name="Claude Opus 5",
-                            coding_score=69.4,
-                            intelligence_score=70.0,
-                        )
-                    ]
-                ),
-            },
-            "aistupidlevel": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="aistupidlevel",
-                            external_id="gpt-5.5",
-                            display_name="gpt-5.5",
-                            coding_score=68.5,
-                        )
-                    ]
-                ),
-            },
-        },
+@pytest.mark.parametrize("value", ["{", '{"schema_version":2,"sources":{}}'])
+def test_old_or_corrupt_cache_is_ignored(value):
+    pf.cache_path().parent.mkdir()
+    pf.cache_path().write_text(value)
+    assert pf.load_cache() is None
+
+
+def test_load_dotenv(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    path.write_text('OPENROUTER_API_KEY="from-dotenv"\n')
+    pf.load_dotenv(path)
+    assert os.environ["OPENROUTER_API_KEY"] == "test"
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    pf.load_dotenv(path)
+    assert os.environ["OPENROUTER_API_KEY"] == "from-dotenv"
+
+
+def test_cli(snapshot, capsys):
+    assert pf.main(["select", "--json", "--compare", OPUS]) == 0
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["selected"]["role"] == "best_value"
+    assert rec["tasks"]["coding"]["comparisons"][OPUS]["upgrades"]
+    assert pf.main(["status", "--unmapped"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert {r["external_id"] for r in status["unmapped"]} == {
+        "New & Unknown",
+        "vendor/new",
     }
-    candidates, exclusions, _ = preflight.build_candidates(config, snapshot)
-    slugs = {c.slug for c in candidates}
-    assert "gpt-5.5-medium" in slugs
-    gpt = next(c for c in candidates if c.slug == "gpt-5.5-medium")
-    assert gpt.sources == ["aistupidlevel"]
-    assert gpt.coding_index == pytest.approx(68.5)
-    assert gpt.intelligence_index is None
-
-    rec = preflight.recommend(config, snapshot)
-    planning_slugs = [p["slug"] for p in rec.tasks["planning"]["picks"]]
-    assert planning_slugs == ["claude-opus-5-thinking-high"]
-
-
-def test_asl_coding_backfill_does_not_inherit_openrouter_confidence(config):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="openai/gpt-5.5-20260423",
-                            display_name="GPT-5.5",
-                            coding_score=None,
-                            intelligence_score=80.0,
-                            output_price_per_million=10.0,
-                        ),
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="anthropic/claude-opus-5-20260723",
-                            display_name="Claude Opus 5",
-                            coding_score=40.0,
-                            intelligence_score=40.0,
-                            output_price_per_million=20.0,
-                        ),
-                    ]
-                ),
-            },
-            "aistupidlevel": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="aistupidlevel",
-                            external_id="gpt-5.5",
-                            display_name="gpt-5.5",
-                            coding_score=70.0,
-                        )
-                    ]
-                ),
-            },
-        },
-    }
-    rec = preflight.recommend(config, snapshot)
-    assert rec.selected is not None
-    assert rec.selected_model == "gpt-5.5-medium"
-    assert rec.selected.coding_from_openrouter is False
-    assert rec.selected.coding_index == pytest.approx(70.0)
-    assert rec.confidence == "medium"
-    assert rec.tasks["coding"]["confidence"] == "medium"
-    assert "aistupidlevel" in rec.selected.sources
-    assert "openrouter_artificial_analysis" in rec.selected.sources
-
-    planning = rec.tasks["planning"]
-    assert planning["confidence"] == "high"
-    assert planning["picks"][0]["slug"] == "gpt-5.5-medium"
-    assert planning["picks"][0]["reason"] == "highest planning score"
-
-
-def _or_record(external_id, coding, intelligence, price):
-    return preflight.Record(
-        source="openrouter_artificial_analysis",
-        external_id=external_id,
-        display_name=external_id,
-        coding_score=coding,
-        output_price_per_million=price,
-        intelligence_score=intelligence,
-    )
-
-
-def _task_snapshot():
-    return {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        _or_record(
-                            "anthropic/claude-opus-5-20260723",
-                            69.4,
-                            70.0,
-                            75.0,
-                        ),
-                        _or_record("openai/gpt-5.5-20260423", 68.5, 70.5, 50.0),
-                        _or_record(
-                            "openai/gpt-5.6-sol-20260709", 66.0, 73.0, 40.0
-                        ),
-                        _or_record(
-                            "anthropic/claude-4.6-sonnet-20260217",
-                            60.0,
-                            60.0,
-                            15.0,
-                        ),
-                    ]
-                ),
-            },
-            "aistupidlevel": {"status": "ok", "records": []},
-        },
-    }
-
-
-def _roles(rec, task):
-    return {p["role"]: p["slug"] for p in rec.tasks[task]["picks"]}
-
-
-def test_task_picks_diverge_between_coding_and_planning(config):
-    rec = preflight.recommend(config, _task_snapshot())
-
-    coding = _roles(rec, "coding")
-    assert coding["strong"] == "claude-opus-5-thinking-high"
-    assert coding["similarly_strong"] == "gpt-5.5-medium"
-    assert rec.selected_model == coding["strong"]
-
-    planning = _roles(rec, "planning")
-    assert planning["strong"] == "gpt-5.6-sol-medium"
-    assert planning["next_best"] == "gpt-5.5-medium"
-    assert "similarly_strong" not in planning
-    assert rec.tasks["planning"]["confidence"] == "high"
-
-
-def test_cost_pick_stays_inside_quality_floor_and_cheaper(config):
-    rec = preflight.recommend(config, _task_snapshot())
-
-    coding = _roles(rec, "coding")
-    assert coding["cost_efficient"] == "gpt-5.6-sol-medium"
-    assert "claude-4.6-sonnet-medium-thinking" not in coding.values()
-    cost_pick = next(
-        p for p in rec.tasks["coding"]["picks"] if p["role"] == "cost_efficient"
-    )
-    strong_pick = next(
-        p for p in rec.tasks["coding"]["picks"] if p["role"] == "strong"
-    )
-    assert cost_pick["output_price_per_million"] < (
-        strong_pick["output_price_per_million"]
-    )
-    assert strong_pick["score"] - cost_pick["score"] <= (
-        config["cost_quality_margin"]
-    )
-
-    # Planning: opus is pricier than the strong pick, sonnet is outside the
-    # floor, so no cost slot.
-    assert "cost_efficient" not in _roles(rec, "planning")
-
-
-def test_load_dotenv_sets_key_when_unset(tmp_path, monkeypatch):
-    env_file = tmp_path / ".env"
-    env_file.write_text('OPENROUTER_API_KEY="from-dotenv"\n')
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    preflight.load_dotenv(env_file)
-    assert os.environ.get("OPENROUTER_API_KEY") == "from-dotenv"
-
-
-def test_load_dotenv_does_not_override_existing(tmp_path, monkeypatch):
-    env_file = tmp_path / ".env"
-    env_file.write_text("OPENROUTER_API_KEY=from-dotenv\n")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "already-set")
-    preflight.load_dotenv(env_file)
-    assert os.environ.get("OPENROUTER_API_KEY") == "already-set"
-
-
-def test_atomic_write_leaves_no_partial_file(config, tmp_cache):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {},
-    }
-    preflight.write_cache(snapshot)
-    cache_file = preflight.cache_path()
-    assert cache_file.exists()
-    leftovers = list(tmp_cache.glob("*.tmp"))
-    assert leftovers == []
-
-
-def test_corrupt_cache_treated_as_missing(tmp_cache, monkeypatch):
-    cache_file = preflight.cache_path()
-    cache_file.parent.mkdir(parents=True, exist_ok=True)
-    cache_file.write_text("{not json")
-    assert preflight.load_cache() is None
-
-
-def test_collect_unmapped(config):
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sources": {
-            "openrouter": {
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="vendor/new-model",
-                            display_name="New Model",
-                            coding_score=99.0,
-                        )
-                    ]
-                )
-            },
-            "aistupidlevel": {"records": []},
-        },
-    }
-    unmapped = preflight.collect_unmapped(config, snapshot)
-    assert unmapped[0]["external_id"] == "vendor/new-model"
+    assert pf.main(["select"]) == 0
+    assert "$4.27/task" in capsys.readouterr().out
 
 
 def test_main_invalid_config_exit_code(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{}")
-    assert preflight.main(["--config", str(bad), "select"]) == 1
-
-
-def test_main_select_json(config, tmp_cache, monkeypatch, capsys):
-    now = datetime.now(timezone.utc).isoformat()
-    snapshot = {
-        "schema_version": preflight.SCHEMA_VERSION,
-        "generated_at": now,
-        "sources": {
-            "openrouter": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="openrouter_artificial_analysis",
-                            external_id="anthropic/claude-opus-5-20260723",
-                            display_name="Claude Opus 5",
-                            coding_score=69.4,
-                        )
-                    ]
-                ),
-            },
-            "aistupidlevel": {
-                "status": "ok",
-                "records": preflight.records_to_json(
-                    [
-                        preflight.Record(
-                            source="aistupidlevel",
-                            external_id="claude-opus-5",
-                            display_name="claude-opus-5",
-                            coding_score=65,
-                        )
-                    ]
-                ),
-            },
-        },
-    }
-    preflight.write_cache(snapshot)
-    monkeypatch.setattr(
-        preflight,
-        "DEFAULT_CONFIG_PATH",
-        CONFIG_PATH,
-    )
-    code = preflight.main(["--config", str(CONFIG_PATH), "select", "--json"])
-    captured = capsys.readouterr()
-    assert code == 0
-    payload = json.loads(captured.out)
-    assert payload["selected_model"] == "claude-opus-5-thinking-high"
-    assert payload["confidence"] in ("high", "medium")
-    assert set(payload["tasks"]) == {"coding", "planning"}
-    assert payload["tasks"]["coding"]["picks"][0]["role"] == "strong"
+    assert pf.main(["--config", str(bad), "select"]) == 1

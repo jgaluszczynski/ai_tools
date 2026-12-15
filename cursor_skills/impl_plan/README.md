@@ -24,8 +24,13 @@ Plans are written to `~/.cursor/plans/<slug>.plan.md` unless the user names
 a path. Plans longer than about 400 lines are split: shared intent, context
 and decisions stay in `<slug>.plan.md`, and each PR gets
 `<slug>.pr<n>.md`, so an implementation chat loads only the PR it works on.
-Panel model slugs live in `SKILL.md` under *Panel*; update them when
-Cursor's model list changes.
+The default planner is GPT-6.3 Astra Medium. Project plans check that
+base and the three panel bases once against the planning scores from
+preflight. Only an available model scoring at least as well for ≥20%
+less per benchmark task may replace a base. Keep the three reviewer
+providers distinct and avoid the author model. No automatic changes on
+stale or single-source data; a chat switch always needs user approval.
+Small and rescope checks start with Sol High and require no extra poll.
 
 ## Sizes
 
@@ -45,7 +50,7 @@ override the size.
 | --- | --- | --- |
 | 0 Preflight | orchestrator | planning model confirmed or switch suggested |
 | 1 Pre-evaluation | orchestrator + `explore` subagents | draft plan: intent, context, change areas, product assumptions, risks, open questions |
-| 2 Review | Sonnet 5.5, GPT 5.6 Sol, Opus 5.5 in parallel | findings verified and merged into strengthening proposals |
+| 2 Review | Sonnet 5.5 High, GPT-6.2 Sol High, Gemini 4 Neon Medium or qualifying upgrades in parallel | findings verified and merged into strengthening proposals |
 | 3 Strengthen | orchestrator or one delegated subagent | final plan with milestones, tasks grouped into PRs (each with its own intent), review log; split per PR when large |
 
 The user is asked whenever a decision is theirs to own (architecture,

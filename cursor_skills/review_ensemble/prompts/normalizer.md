@@ -9,7 +9,7 @@ Your launch message gives `RUN_DIR`. Read these from it:
 
 | File | Reviewer short name | Shape |
 | --- | --- | --- |
-| `findings.sonnet.json`, `findings.sol.json`, `findings.opus.json`, `findings.fable.json` | `sonnet`, `sol`, `opus`, `fable` | JSON object with `findings`, `checked`, `declined` |
+| `findings.sonnet.json`, `findings.sol.json`, `findings.lead.json`, `findings.neon.json` | `sonnet`, `sol`, `lead`, `neon` | JSON object with `findings`, `checked`, `declined` |
 | `findings.bugbot.md`, `findings.security.md` | `bugbot`, `security` | Table with Severity, Location (`file:line`), Finding |
 | `tools.txt` | `tools` | First line `command: <cmd>` followed by the command output, or first line `skipped: <reason>` |
 | `changed_files.txt` | | One path per line; the diff |
@@ -45,7 +45,7 @@ Write two files and nothing else.
 
 ```json
 {
-  "reviewers": ["sonnet", "sol", "opus", "fable", "bugbot", "security", "tools"],
+  "reviewers": ["sonnet", "sol", "lead", "neon", "bugbot", "security", "tools"],
   "budget_reached": ["<short names whose checked field says budget reached>"],
   "tools": "<the first line of tools.txt, plus ', N failures kept' when it was a command>",
   "candidates": [

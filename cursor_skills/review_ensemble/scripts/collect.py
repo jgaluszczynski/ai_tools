@@ -38,7 +38,7 @@ IGNORE_PATHS = (
     Path.home() / ".cursor/review-ignore.md",
 )
 PREVIOUS_STATUSES = ("fixed", "partial", "not_fixed")
-SEATS_WITH_JSON = ("opus", "sol", "sonnet", "fable")
+SEATS_WITH_JSON = ("lead", "sol", "sonnet", "neon")
 
 
 class CollectError(Exception):

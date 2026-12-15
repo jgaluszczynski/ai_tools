@@ -1,12 +1,10 @@
 ---
 name: coding-model-preflight
 description: >-
-  Recommend Cursor models from current public benchmark signal, split by task:
-  coding (implementation, refactor, debugging, tests, review) and planning
-  (analysis and design before code). Each task returns a strong pick, a close
-  second, and a cheaper pick that is still near the top. Use before substantial
-  coding or planning work, or when the user asks which model to use. Do not use
-  for trivial edits or when the user already selected a model.
+  Recommend cost-effective Cursor models for coding and planning using 60%
+  CursorBench, 40% Artificial Analysis via OpenRouter and CursorBench cost
+  per task. Use before substantial coding or planning work, or when asked
+  which model to use. Skip trivial edits and explicit model choices.
 ---
 
 # Coding Model Preflight
@@ -26,34 +24,40 @@ python3 scripts/preflight.py select --json
    - `tasks.planning` for analysis, architecture, and plan writing before
      code. Plan-then-implement work uses planning for the plan and coding for
      the edits.
-2. Each task lists up to three `picks` by `role`:
-   - `strong`: highest task score.
-   - `similarly_strong`: next score, inside the near-tie margin. When the
-     gap is larger the role is `next_best` instead.
-   - `cost_efficient`: cheapest output price among models within
-     `cost_quality_margin` points of strong and cheaper than strong. Absent
-     when nobody qualifies.
-3. Cross-check slugs against the models available in this session. Skip any
-   pick that is unavailable and move to the next role. When a pick is
-   `claude-fable-5-1-thinking-high` and `claude-fable-5-2-high` is available
-   in this session, use 5.2 in its place and say so: it is cheaper with
-   better output, but may not be in the benchmarks yet.
-4. Report one line per pick plus task confidence, snapshot age, and primary
-   source. `selected_model` is the coding `strong` slug.
-5. If the current chat model differs from the `strong` pick for the work
-   about to start, tell the user which slug to switch to.
-6. Use the chosen slug for the `model` parameter when launching subagents.
-7. If a task's `confidence` is `low`, `cache.used_stale_data` is true, or the
-   task carries a `note`, say so.
-8. Never claim a pick is guaranteed best for this repository.
+2. Choose by `role`, not array position. `strong` is the score ceiling;
+   `similarly_strong` or `next_best` is the runner-up. The value tiers
+   minimize dollars per CursorBench task within a quality margin of `strong`:
+   - `best_value` (4 points): default for substantial work. `selected_model`
+     is this coding pick when priced.
+   - `cost_efficient` (7): repeated work with independent verification.
+   - `budget` (12): only low-risk work or an explicit cost-first request.
+   - Prefer `strong` for maximum-quality requests. Respect a calling
+     skill's seat policy over these general defaults.
+3. Use exact slugs in `available_subagent_models`. If unavailable, try the
+   next tighter value tier, then `strong`, then the runner-up. Do not
+   guess a successor, launch a duplicate seat or override a user choice.
+4. Give the recommendation and comparison to `strong` once: score, cost
+   per benchmark task, `savings_pct`, confidence, weights, snapshot age
+   and any `note`. Combine repeated slugs. These are proxies, not review
+   recall or a bill. Do not ask to switch chats for routine savings.
+5. With stale, failed, single-source or fallback data, disclose the limit;
+   don't automatically change an existing model. No price means no
+   savings claim. Pass the resolved slug to delegated work.
+
+## Recurring seats
+
+Run `select --json --compare <base-slug> ...` once per workflow. Read
+`tasks.<task>.comparisons[base].upgrades` in order. Only fresh two-source
+comparisons qualify: at least the base score and at least 20% cheaper
+per task. Take the first available option that respects the caller's
+independence and pinning rules. Absent comparison or empty list: keep
+the base. A value tier alone is **not** evidence to replace a seat.
 
 ## Review churn
 
-These scores do not predict pull-request comment volume. If the `strong`
-coding model has been producing repeated review rounds on recent PRs, switch
-implementation to the `similarly_strong` (or `next_best`) pick and keep
-`strong` for planning. Base that on observed review rounds, and avoid a
-standing ban on any one model.
+These scores do not predict pull-request comment volume. If a cheaper
+choice causes repeated rework on recent PRs, report the evidence and
+recommend a tighter tier. Judge savings over the completed change.
 
 If the user explicitly selected a model, do not override them. Offer the
 preflight result only on request.

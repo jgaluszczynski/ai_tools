@@ -46,8 +46,8 @@ opened tab to get the rendered view.
 | Mode | Picked when | Seats |
 | --- | --- | --- |
 | `full` | First review, or the change touches CI, auth, security, or certs and keys | Six reviewers, normalizer, validator |
-| `delta` | A completed earlier run exists for the branch | Opus and Sol on the commits since that run, validator; each previous finding gets fixed / partial / not fixed |
-| `lite` | First review under 150 changed lines, no sensitive paths | Opus, validator |
+| `delta` | A completed earlier run exists for the branch | Lead and Sol on the commits since that run, validator; each previous finding gets fixed / partial / not fixed |
+| `lite` | First review under 150 changed lines, no sensitive paths | Lead, validator |
 
 The skill announces the mode in one line; `/review-ensemble full`,
 `delta`, or `lite` overrides it. Runs are kept per branch under
@@ -96,18 +96,15 @@ per issue, duplicates and single-reviewer nits dropped.
 
 ## Panel choice
 
-Sonnet 5.5, GPT 5.6 Sol, Opus 5.5, and Fable were requested by name. The
-Fable seat is fixed to `claude-fable-5-2-high` (5.3 is no longer offered;
-5.2 replaced 5.1 for lower cost and better output). The Opus slug is not offered in every session, so that seat
-falls back to `claude-opus-5-thinking-high`, then `gemini-4-argon-medium`,
-in order of the 2026-11-03 preflight snapshot scores; it is the only seat
-with a fallback, and every other seat is skipped when its slug is
-unavailable.
-
-Earlier versions of the panel used Grok 4.7, then Muse Spark 1.3 with
-Gemini 4 Argon as fallback, and Codex 5.3. Those seats were replaced by
-Opus 5.5 and Fable, which trade model-family diversity for the two
-strongest Anthropic reviewers.
+The lead is GPT-6.3 Astra Medium across all modes. GPT-6.2 Sol Medium
+joins for delta and full; Gemini 4 Neon High and Sonnet 5.5 High join
+for full. Sol and Neon are pinned. The lead and Anthropic seats check
+[preflight](../coding_model_preflight/README.md) once per run, using
+fresh weighted **coding** comparisons. No lower score is allowed and a
+replacement must save at least 20% per benchmark task, preserve provider
+diversity and avoid duplicate efforts of a seated model. Missing or
+degraded preflight leaves bases alone. The lead can fall back to Opus
+5.5 Medium if unavailable. Coverage reports the actual model slugs.
 
 Bugbot and Security Review run alongside the panel because they use their
 own harnesses and prompts, which adds coverage the model panel does not
@@ -143,8 +140,10 @@ found a 1-10 severity judge "nearly random"
 returns booleans with quoted evidence, not a score. Trail of Bits notes that
 a model "favors findings it produced when asked to check them"
 ([spec-to-code-compliance](https://github.com/trailofbits/skills/blob/main/plugins/spec-to-code-compliance/skills/spec-to-code-compliance/SKILL.md)),
-so the validator is a non-Anthropic model and never sees reviewer names or
-agreement counts.
+so the validator is a non-Anthropic model outside the seated model families
+and never sees reviewer names or agreement counts. Skip this call only
+when both new candidates and previous items are empty. The merge script
+reports `not needed` in that case, distinct from a failed validator.
 
 With a validator in place, the merge keeps single-reviewer `medium` and
 `high` findings that survive it instead of dropping them. ReviewBench shows
@@ -193,23 +192,9 @@ needed), which is where the pattern was borrowed from.
 
 The merger writes Fixes against a table it may not change, so it needs
 synthesis and precise edit instructions, not the panel's strongest
-reviewer. Picked from the coding-model-preflight snapshot
-(OpenRouter / Artificial Analysis, captured 2026-10-23; coding index /
-intelligence index / output price per million tokens), restricted to slugs
-available in Cursor:
-
-| Order | Slug | Coding | Intelligence | Output $/M | Note |
-| --- | --- | --- | --- | --- | --- |
-| 1 | `muse-spark-1.3-high` | 75.8 | 48.1 | 4.25 | Second-highest intelligence index after Fable 5.1 (53.4), within 6 coding points of it, one sixth of its $25/M |
-| 2 | `gemini-3.8-flash-high` | 76.3 | 40.9 | 4.13 | Slightly better coding, weaker synthesis |
-| 3 | `glm-5p3-high` | 74.8 | 44.8 | 3.08 | Cheapest in range |
-
-Not chosen: `gpt-5.6-sol-medium` ($40/M, pricier than Fable),
-`kimi-k3-max` ($10.5/M, lower intelligence than Muse), and the Sonnet,
-Opus, and Haiku 5.5 slugs, which have no public price or score in the
-snapshot. Revisit when the snapshot changes; `coding_model_preflight`
-does not yet map these slugs, so the order is fixed here rather than
-computed.
+reviewer. Sol Medium is the first choice, then Gemini Flash or GLM.
+Unlike validation, this stage cannot change any decision, so it can
+reuse a reviewer model. See [SKILL.md](SKILL.md) for exact slugs.
 
 ## Why Copilot-style inputs
 

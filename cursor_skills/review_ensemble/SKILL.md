@@ -3,8 +3,8 @@ name: review-ensemble
 description: >-
   Run a multi-model code review in one of three modes chosen automatically
   from the diff (override with /review-ensemble full, delta, or lite):
-  full launches Sonnet 5.5, GPT 5.6 Sol, Opus 5.5 (or the strongest
-  available fallback), Fable 5.2, Bugbot, and Security Review in parallel
+  full launches Sonnet 5.5, GPT-6.2 Sol Medium, a preflight-checked
+  lead, Gemini 4 Neon High, Bugbot and Security Review in parallel
   and normalizes their output with a cheap model; delta re-reviews only the
   commits since the last review with two seats and checks whether each
   previous finding was fixed; lite runs one strong seat for small diffs.
@@ -49,9 +49,9 @@ asks for that next.
 
 | Mode | When | Reviewers | Normalizer | Validator |
 | --- | --- | --- | --- | --- |
-| `full` | First review of a branch, or any change touching security, auth, CI, or certs and keys | sonnet, sol, opus, fable, bugbot, security | yes | yes |
-| `delta` | A completed earlier run exists for this branch and its commit is an ancestor of HEAD | opus, sol | no (`collect.py`) | yes, plus a fixed / partial / not fixed status for every previous item |
-| `lite` | First review with fewer than 150 changed lines, no sensitive paths | opus | no (`collect.py`) | yes |
+| `full` | First large review, or sensitive paths | sonnet, sol, lead, neon, bugbot, security | yes | yes |
+| `delta` | A completed earlier run exists for this branch and its commit is an ancestor of HEAD | lead, sol | no (`collect.py`) | yes, plus a fixed / partial / not fixed status for every previous item |
+| `lite` | First review with fewer than 150 changed lines, no sensitive paths | lead | no (`collect.py`) | yes |
 
 `scripts/select_mode.py` picks the mode from the diff size (lockfiles
 excluded), whether this branch has a completed earlier run, and the paths
@@ -80,38 +80,38 @@ before launching anything, for example
 
 ## Reviewers
 
-Before launching, resolve every model slug against the list of models
-available in this session (the `available_subagent_models` list). Use a
-slug only if it appears there verbatim. Skip any seat whose slug is
-unavailable, do not substitute another model, and tell the user which
-seats were skipped.
+Resolve once after step 1, never for `none`. Use only exact
+`available_subagent_models` slugs. Each row is a `generalPurpose`
+subagent. Keep short names stable in filenames even when a slug changes.
 
-Model panel, each a `generalPurpose` subagent with `model` set to the slug:
-
-Scores are the Artificial Analysis indices from the coding-model-preflight
-snapshot of 2026-11-03 (intelligence / coding; a dash means no score yet):
-
-| Short name | Slug | Modes | Why it is on the panel |
+| Seat | Base slug | Modes | Policy |
 | --- | --- | --- | --- |
-| `sonnet` | `claude-sonnet-5-5-high` | full | Intelligence 54.2 / coding -, second-highest intelligence index of any available slug |
-| `sol` | `gpt-5.6-sol-medium` | full, delta | Intelligence - / coding 78.3, highest non-Anthropic coding index; the only non-Anthropic seat |
-| `opus` | `claude-opus-5-5-medium`, see below | full, delta, lite | Intelligence 58.4 / coding -, highest intelligence index of any available slug, different tier from Sonnet |
-| `fable` | `claude-fable-5-2-high` | full | Not scored yet; successor to Fable 5.1 (intelligence 49.7 / coding 80.7, highest coding index of any scored slug), cheaper with better output |
+| `sol` | `gpt-6.2-sol-medium` | full, delta | pinned |
+| `neon` | `gemini-4-neon-high` | full | pinned |
+| `sonnet` | `claude-sonnet-5-5-high` | full | retain the Anthropic perspective |
+| `lead` | `gpt-6.3-astra-medium` | all | strongest qualifying savings over this base |
 
-The `opus` seat is the only one with a fallback, because its slug is not
-offered in every session. Resolve it in this order and stop at the first
-slug that is available:
+Run once, reusing the preflight cache:
 
-1. `claude-opus-5-5-medium`
-2. `claude-opus-5-thinking-high` (coding 78.0, the next-strongest Anthropic
-   slug outside the panel)
-3. `gemini-4-argon-medium` (intelligence 50.4, the strongest non-Anthropic
-   slug outside the panel)
+```bash
+python3 ~/.cursor/skills/coding-model-preflight/scripts/preflight.py select --json \
+  --compare gpt-6.3-astra-medium claude-sonnet-5-5-high
+```
 
-Name the resolved slug when launching. If none is available, skip the
-seat and say so; in `lite` mode, where it is the only seat, stop and offer
-`full` instead. No other substitution is allowed in any seat. (Fable 5.3
-is no longer offered; the `fable` seat is fixed to 5.2.)
+Reserve pinned and user-selected models first. For `sonnet` (Anthropic
+only), then `lead`, try `tasks.coding.comparisons[base].upgrades` in
+order. Require an available slug, no duplicate model family (same base
+at a different effort counts as a duplicate), and no loss of provider
+diversity in the mode. Reserve the other seats' bases while resolving.
+Upgrades already require a fresh weighted score at least as high and
+at least 20% lower cost/task. Record the score and cost comparison in
+`SEATS` for any change.
+
+Missing script, bad JSON, stale/single-source data or no qualifying
+upgrade: keep the base. If `lead` is unavailable, try
+`claude-opus-5-5-medium` as an availability fallback, not a savings
+claim. Never replace a user pin. Skip and name unavailable seats; if
+no model reviewer remains, stop and offer `full` or a new selection.
 
 Complementary reviewers (`full` mode only), each with its own subagent
 type:
@@ -149,7 +149,7 @@ reads and writes only inside `RUN_DIR` (about 12 tool calls), never opens
 the repository, and never runs a command. Resolve its model in this order
 and stop at the first slug that is available:
 
-1. `claude-haiku-5-5-thinking-high`
+1. `claude-haiku-5-5-thinking-medium`
 2. `gemini-3.8-flash-high`
 3. `composer-2.5-fast`
 4. If none is available, the merger normalizes itself and says so in
@@ -172,15 +172,12 @@ them.
 One `generalPurpose` subagent checks every candidate in `candidates.json`
 against the code and writes `verdicts.json`. A model favors findings it
 produced, so the validator is a non-Anthropic model that is not seated in
-the current mode. Take the first in this order that is available and not
-a reviewer in this run:
+the current mode. Take the first available option below, excluding **all
+efforts** of each resolved reviewer model, including substitutions:
 
-1. `gpt-5.6-sol-medium` (`full` and `lite`)
-2. `gpt-5.5-medium` (`delta`, where Sol is a reviewer)
-3. Otherwise the first available slug in `available_subagent_models` whose
-   name does not start with `claude-` and that was not resolved for any
-   seat in this run (in particular, not `gemini-4-argon-medium` when the
-   `opus` seat fell back to it).
+1. `gpt-6.2-sol-medium` (normally `lite`).
+2. `gemini-4-neon-low` (normally `delta`).
+3. `gpt-6.2-astra-medium`, then `gemini-3.8-flash-high`.
 4. If none is available, run the merge with `--no-validator` (every
    candidate counts as unchecked: single-reviewer rows drop, rows with two
    or more reviewers keep their reviewers' severity; previous items take
@@ -250,7 +247,7 @@ or reword a row. Synthesis against a fixed table does not need the most
 expensive model; resolve its slug in this order and stop at the first that
 is available:
 
-1. `muse-spark-1.3-high`
+1. `gpt-6.2-sol-medium`
 2. `gemini-3.8-flash-high`
 3. `glm-5p3-high`
 4. If none is available, the parent writes `report.md` itself following
@@ -354,8 +351,7 @@ chat only orchestrates.
    mode the normalizer turns failures inside the diff into `tools` rows;
    in `lite` and `delta` mode the reviewers report them.
 3. In one turn, launch every reviewer of the mode in parallel:
-   - The model reviewers of the mode (`full`: sonnet, sol, opus, fable;
-     `delta`: opus, sol; `lite`: opus), `description` set to
+   - The resolved model reviewers from the Modes table, `description` set to
      `Reviewer <short name>`, each with this prompt and nothing else:
 
      ```text
@@ -409,7 +405,11 @@ chat only orchestrates.
 
      On `collect_error: findings.<seat>.json ...`, retry that reviewer
      once, then rerun the collector.
-6. Launch the validator, `description: "Validator"`:
+6. If `normalized.json` has an empty `candidates` array and `previous.json`
+   is absent or an empty array, skip validation: there is nothing to
+   check. Go to step 7 with `validator=not needed`. Never skip a delta
+   recheck just because there are no new findings. Otherwise launch the
+   validator, `description: "Validator"`:
 
    ```text
    Read and follow <SKILL_DIR>/prompts/validator.md.
