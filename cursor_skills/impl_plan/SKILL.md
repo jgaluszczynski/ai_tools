@@ -104,34 +104,47 @@ still marked `confirm with owner`.
 
 ## Phase 0 - Model preflight and panel check
 
-Project flow only. Run from `~/.cursor/skills/coding-model-preflight`:
+Project flow only. Run once from `~/.cursor/skills/coding-model-preflight`:
 
 ```bash
-python3 scripts/preflight.py select --json
+python3 scripts/preflight.py select --json --compare \
+  gpt-6.3-astra-medium claude-sonnet-5-5-high gpt-6.2-sol-high gemini-4-neon-medium
 ```
 
-1. Take `tasks.planning.picks` in order `strong`, `similarly_strong` or
-   `next_best`, `cost_efficient`; the first slug available in this session
-   (the session's subagent model list) is the planning model, used for the
-   chat and for Phase 3 delegation. If that pick is
-   `claude-fable-5-1-thinking-high` and `claude-fable-5-2-high` is
-   available, use 5.2 instead (cheaper, better output, may not be
-   benchmarked yet). Note which role was used. If the script
-   is missing, exits non-zero, prints non-JSON, or no pick is available,
-   say so in one line, continue on the current chat model, and write
-   `Preflight: unavailable` in the plan header.
-2. Resolve the Phase 2 panel against the same model list. For each missing
-   slug, note the closest available model of the same family.
-3. One gate, one question batch. State the planning model. If the chat
-   model's slug cannot be confirmed or differs from it, ask whether to
-   continue on the current model or stop so the user can switch (echo the
-   task text so it can be pasted back); skip this only when the user named a
-   model in the `/impl-plan` invocation. If a panel slug is missing, ask
-   whether to run without that seat or seat the named same-family
-   alternative. Record the answers; do not ask again this run.
-4. Report one line: planning model and role, task `confidence`,
-   `cache.age_hours`, `cache.used_stale_data`, any `note`, seated panel.
-   Never claim the pick is guaranteed best for this repository.
+1. The planning base for chat and Phase 3 is `gpt-6.3-astra-medium`.
+   Resolve it first, then the [panel](#panel), against exact slugs in
+   `available_subagent_models`. User-selected models are pinned.
+2. For each unpinned base, use `tasks.planning.comparisons[base]`, not
+   coding picks. Take the first available `upgrades` row that preserves
+   three different panel providers, avoids other seats' reserved models
+   and keeps reviewers independent of the planner (exclude other efforts
+   of the same model). Otherwise keep the base. Upgrades require fresh
+   two-source data, at least the base score and ≥20% lower cost/task.
+   A new `strong` or `cost_efficient` alone cannot justify a switch.
+3. Missing script, failed or malformed output, stale or single-source
+   result, or no measured planner: stay on the current chat, keep panel
+   bases, record `Preflight: unavailable` and explain why. If the planner
+   slug isn't available, stay on the current chat and inherit for Phase 3.
+4. **One gate, one question batch.** With fresh measured data and no
+   planner pin, show the resolved planner as the default alongside
+   `strong`, `best_value` and `cost_efficient` from `tasks.planning.picks`
+   by role. Include `budget` only on explicit request. Never use the
+   top-level coding picks. Group identical slugs and show only available
+   choices: planning score, gap to strong, USD/task and savings vs strong
+   when priced. For a default outside the tiers use its comparison or
+   upgrade row. Tiers are user options, not automatic replacements.
+   - If the default differs from the chat or its slug is unknown, offer
+     to continue here or stop for a switch to the default or a named tier.
+     On a switch, echo the task and chosen slug for resuming. Don't ask
+     for a switch when the planner is pinned or preflight is unavailable.
+   - Include panel conflicts in the same batch: offer to skip or use a
+     named, available independent alternative. Check conflicts for each
+     offered author and recheck against the actual author before launch.
+     Never silently replace a user pin.
+5. Record the chosen planner (`base`, `upgrade`, `user` or `current`),
+   confidence, snapshot age, any `note` and actual reviewer slugs. For
+   each upgrade note both scores and costs. Never present benchmark
+   costs as a bill or scores as guaranteed plan quality.
 
 ## Phase 1 - Pre-evaluation and decomposition (orchestrator)
 
@@ -181,11 +194,11 @@ what is ambiguous).
 
 ### Panel
 
-| Short name | Slug |
+| Short name | Base slug |
 | --- | --- |
 | `sonnet` | `claude-sonnet-5-5-high` |
-| `sol` | `gpt-5.6-sol-medium` |
-| `opus` | `claude-opus-5-5-medium` |
+| `sol` | `gpt-6.2-sol-high` |
+| `neon` | `gemini-4-neon-medium` |
 
 Seats were resolved in Phase 0. If `Task` rejects a slug at launch, treat it
 as the same gate: ask once whether to drop the seat or use the named
@@ -323,8 +336,11 @@ path>`, or add `Plan: <plan path>` to the PR body yourself.
    Project.
 3. **One-model check.** Launch one `generalPurpose` subagent with the
    [reviewer prompt](#reviewer-prompt), `description: "Plan checker"`, and
-   `model` set to the first of `opus`, `sol`, `sonnet` (Panel slugs) that is
-   available and is not the chat model, when the chat model is known.
+   `model` set to the first available of `sol`, `sonnet`, `neon` (Panel
+   bases) outside the chat model's family when known. Reuse a fresh
+   Phase 0 comparison if already available for this task, subject to
+   the same upgrade rules. Do not poll or launch a panel for this check.
+   If no independent checker is available, report `Check: unavailable`.
    Retry once on failure or invalid JSON; if it still fails, say so and
    write `Check: failed` in the Review log.
 4. Verify each finding against the code, then apply the Phase 2
@@ -654,17 +670,17 @@ Return one line per proposal: `<n>: applied to <section>` or
 
 ```markdown
 ### Review synthesis - <plan path>
-Reviewers: sonnet, sol, opus (skipped or failed: ...)
+Reviewers: sonnet, sol, neon (resolved slugs: ...; skipped or failed: ...)
 
 | # | Sev (after promotion) | Category | Plan section | Finding | Agreed by | Decision |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | critical | wrong-assumption | Context | Plan assumes X; `path:line` does Y | sonnet, opus | accepted |
+| 1 | critical | wrong-assumption | Context | Plan assumes X; `path:line` does Y | sonnet, neon | accepted |
 
 Disagreements: <incompatible proposals and which one was kept>
 Contradicts decided (user) items: <finding numbers, turned into questions below>
 
 ### Proposals
-1. [sonnet, opus] <section> - <what changes>
+1. [sonnet, neon] <section> - <what changes>
 
 ### Not applied
 | # | Reviewers | Classification | Reason |

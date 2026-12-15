@@ -63,7 +63,7 @@ def write_run(
     **normalized_extra,
 ):
     normalized = {
-        "reviewers": ["sonnet", "sol", "opus", "fable", "bugbot", "security"],
+        "reviewers": ["sonnet", "sol", "lead", "neon", "bugbot", "security"],
         "budget_reached": [],
         "tools": "skipped: no read-only command",
         "candidates": candidates,
@@ -88,7 +88,7 @@ def test_validator_drop_beats_agreement(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "high")],
-        {1: agree("sonnet", "sol", "opus", severity="high")},
+        {1: agree("sonnet", "sol", "lead", severity="high")},
         [verdict(1, "drop")],
     )
     out = merge.run(run)
@@ -111,7 +111,7 @@ def test_two_reviewers_keep(tmp_path):
 
 def test_single_medium_with_keep_keeps(tmp_path):
     run = write_run(
-        tmp_path, [candidate(1, "medium")], {1: agree("opus")}, [verdict(1)]
+        tmp_path, [candidate(1, "medium")], {1: agree("lead")}, [verdict(1)]
     )
     out = merge.run(run)
     assert [r["id"] for r in rows(out)] == [1]
@@ -122,7 +122,7 @@ def test_single_low_drops_even_with_keep(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "low")],
-        {1: agree("opus", severity="low")},
+        {1: agree("lead", severity="low")},
         [verdict(1)],
     )
     out = merge.run(run)
@@ -134,7 +134,7 @@ def test_unchecked_budget_drops_single_keeps_multi(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "high"), candidate(2, "high")],
-        {1: agree("sonnet", severity="high"), 2: agree("sol", "fable")},
+        {1: agree("sonnet", severity="high"), 2: agree("sol", "neon")},
         [
             verdict(
                 1, reason="unchecked: budget", verifiable=None, severity=None
@@ -159,7 +159,7 @@ def test_validator_severity_overrides_with_suffix(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "high")],
-        {1: agree("security", "fable", severity="high")},
+        {1: agree("security", "neon", severity="high")},
         [verdict(1, severity="medium")],
     )
     out = merge.run(run)
@@ -215,10 +215,10 @@ def test_ordering_high_priority_categories_first(tmp_path):
     ]
     agreement = {
         1: agree("sonnet", "sol"),
-        2: agree("opus", "fable", severity="high"),
+        2: agree("lead", "neon", severity="high"),
         3: agree("security", "sol", severity="high"),
         4: agree("sonnet", "bugbot", severity="low"),
-        5: agree("sonnet", "sol", "opus", severity="high"),
+        5: agree("sonnet", "sol", "lead", severity="high"),
     }
     verdicts = [verdict(c["id"]) for c in cands]
     run = write_run(tmp_path, cands, agreement, verdicts)
@@ -248,7 +248,7 @@ def test_no_validator_mode_applies_unchecked_rule(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "high"), candidate(2, "high")],
-        {1: agree("sonnet", severity="high"), 2: agree("sol", "fable")},
+        {1: agree("sonnet", severity="high"), 2: agree("sol", "neon")},
     )
     out = merge.run(run, no_validator=True)
     assert [r["id"] for r in rows(out)] == [2]
@@ -262,7 +262,7 @@ def test_summary_and_files_written(tmp_path):
         {1: agree("sonnet", "sol")},
         [verdict(1)],
         duplicates_merged=3,
-        budget_reached=["opus"],
+        budget_reached=["lead"],
     )
     out = merge.run(run)
     summary = (run / "summary.md").read_text()
@@ -277,7 +277,7 @@ def test_summary_and_files_written(tmp_path):
     merged = json.loads((run / "merged.json").read_text())
     assert merged["rows"][0]["n"] == 1
     coverage = json.loads((run / "coverage.json").read_text())
-    assert coverage["budget_reached"] == ["opus"]
+    assert coverage["budget_reached"] == ["lead"]
     assert coverage["duplicates"] == 3
 
 
@@ -288,11 +288,25 @@ def test_empty_table_renders_ready(tmp_path):
     assert "No findings." in out["summary"]
 
 
+def test_empty_review_needs_no_validator(tmp_path):
+    run = write_run(tmp_path, [], {})
+    out = merge.run(run)
+    assert out["coverage"]["validator"] == "not needed"
+    assert "ready: No findings to validate." in out["summary"]
+
+
+def test_no_new_findings_still_requires_delta_recheck(tmp_path):
+    run = write_run(tmp_path, [], {})
+    write_previous(run, [prev_item("P1")])
+    with pytest.raises(merge.MergeError, match="no verdicts"):
+        merge.run(run)
+
+
 def test_split_verdict_files_are_merged(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "medium"), candidate(2, "medium")],
-        {1: agree("sonnet", "sol"), 2: agree("opus", "fable")},
+        {1: agree("sonnet", "sol"), 2: agree("lead", "neon")},
     )
     (run / "verdicts.1.json").write_text(json.dumps([verdict(1)]))
     (run / "verdicts.2.json").write_text(json.dumps([verdict(2, "drop")]))
@@ -342,12 +356,12 @@ def test_duplicate_of_folds_reviewers_into_root(tmp_path):
     run = write_run(
         tmp_path,
         [candidate(1, "low"), candidate(2, "low"), candidate(3, "low")],
-        {1: agree("opus"), 2: agree("sol"), 3: agree("sol")},
+        {1: agree("lead"), 2: agree("sol"), 3: agree("sol")},
         [verdict(1), verdict(2, duplicate_of=1), verdict(3, duplicate_of=2)],
     )
     out = merge.run(run)
     assert [r["id"] for r in rows(out)] == [1]
-    assert rows(out)[0]["agreed_by"] == ["opus", "sol"]
+    assert rows(out)[0]["agreed_by"] == ["lead", "sol"]
     assert out["result"]["coverage"]["duplicates"] == 2
 
 
@@ -361,7 +375,7 @@ def test_bad_duplicate_of_is_error(tmp_path, dups):
     run = write_run(
         tmp_path,
         [candidate(1), candidate(2)],
-        {1: agree("opus"), 2: agree("sol")},
+        {1: agree("lead"), 2: agree("sol")},
         verdicts,
     )
     with pytest.raises(merge.MergeError, match="duplicate_of"):
@@ -394,11 +408,11 @@ def test_previous_status_validator_wins_else_reviewers(tmp_path):
     write_previous(
         run,
         [
-            prev_item("P1", ("opus", "fixed"), ("sol", "fixed")),
-            prev_item("P2", ("opus", "fixed"), ("sol", "partial")),
-            prev_item("P3", ("opus", "fixed")),
+            prev_item("P1", ("lead", "fixed"), ("sol", "fixed")),
+            prev_item("P2", ("lead", "fixed"), ("sol", "partial")),
+            prev_item("P3", ("lead", "fixed")),
             prev_item("P4"),
-            prev_item("P5", ("opus", "not_fixed"), ("sol", "not_fixed")),
+            prev_item("P5", ("lead", "not_fixed"), ("sol", "not_fixed")),
         ],
         [{"label": "P3", "status": "partial", "evidence": "src/auth.py:12"}],
     )
@@ -430,7 +444,7 @@ def test_previous_verdicts_ignored_without_validator(tmp_path):
     run = write_run(tmp_path, [], {})
     write_previous(
         run,
-        [prev_item("P1", ("opus", "fixed"), ("sol", "fixed"))],
+        [prev_item("P1", ("lead", "fixed"), ("sol", "fixed"))],
         [{"label": "P1", "status": "not_fixed", "evidence": ""}],
     )
     out = merge.run(run, no_validator=True)
@@ -457,7 +471,7 @@ def test_pick_list_splits_by_severity_and_is_written(tmp_path, capsys):
         {
             1: agree("sonnet", "sol", severity="high"),
             2: agree("sonnet", "sol", severity="low"),
-            3: agree("opus"),
+            3: agree("lead"),
         },
         [verdict(1), verdict(2), verdict(3)],
     )

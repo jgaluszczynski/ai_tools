@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +39,6 @@ IGNORE_PATHS = (
     Path.home() / ".cursor/review-ignore.md",
 )
 PREVIOUS_STATUSES = ("fixed", "partial", "not_fixed")
-SEATS_WITH_JSON = ("opus", "sol", "sonnet", "fable")
 
 
 class CollectError(Exception):
@@ -215,9 +215,10 @@ def cmd_findings(run_dir: Path) -> str:
     candidates: list[dict[str, Any]] = []
     agreement: dict[str, list[dict[str, str]]] = {}
 
-    for seat in SEATS_WITH_JSON:
-        path = run_dir / f"findings.{seat}.json"
-        if not path.is_file():
+    paths = run_dir.glob("findings.*.json")
+    for path in sorted(paths, key=lambda p: p.stem):
+        seat = path.stem.removeprefix("findings.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", seat) or not path.is_file():
             continue
         data = load_json(path)
         if not isinstance(data, dict) or not isinstance(

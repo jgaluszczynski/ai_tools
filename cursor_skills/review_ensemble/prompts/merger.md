@@ -76,9 +76,9 @@ One list of tests or commands that covers every fix, or `None.`
 
 - The two count lines from `summary.md` (`Omitted ...` and
   `Text corrected: ...`).
-- `Reviewers: <coverage.reviewers joined>` and, when any are missing from
-  the mode's panel (`full`: sonnet, sol, opus, fable, bugbot, security;
-  `delta`: opus, sol; `lite`: opus), `Missing: <names>`. Add
+- `Reviewers: <coverage.reviewers joined>`. Compare the reviewer names in
+  `SEATS` (including skipped and failed seats) with `coverage.reviewers`.
+  For expected names absent from coverage add `Missing: <names>`. Add
   `Budget reached: <names>` when `coverage.budget_reached` is non-empty.
 - The `SEATS` line from your launch message, verbatim, plus
   `validator: none (merge ran --no-validator)` when `coverage.validator`

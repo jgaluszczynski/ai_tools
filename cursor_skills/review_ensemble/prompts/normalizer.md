@@ -9,14 +9,15 @@ Your launch message gives `RUN_DIR`. Read these from it:
 
 | File | Reviewer short name | Shape |
 | --- | --- | --- |
-| `findings.sonnet.json`, `findings.sol.json`, `findings.opus.json`, `findings.fable.json` | `sonnet`, `sol`, `opus`, `fable` | JSON object with `findings`, `checked`, `declined` |
+| Every `findings.<seat>.json` in `RUN_DIR`, sorted by seat | `<seat>` matching `[A-Za-z0-9_-]+` | JSON object with `findings`, `checked`, `declined` |
 | `findings.bugbot.md`, `findings.security.md` | `bugbot`, `security` | Table with Severity, Location (`file:line`), Finding |
 | `tools.txt` | `tools` | First line `command: <cmd>` followed by the command output, or first line `skipped: <reason>` |
 | `changed_files.txt` | | One path per line; the diff |
 | `intent.md` | | Context only, not a source of findings |
 
-A reviewer whose file is absent did not report; list only the ones you
-found under `reviewers`.
+Discover the files in this run only. Use the exact seat names from the
+filenames, including custom seats. A reviewer whose file is absent did
+not report; list only the ones you found under `reviewers`.
 
 Normalize every row into the model schema:
 - Model reviewers: take their JSON findings as they are.
@@ -45,7 +46,7 @@ Write two files and nothing else.
 
 ```json
 {
-  "reviewers": ["sonnet", "sol", "opus", "fable", "bugbot", "security", "tools"],
+  "reviewers": ["<one short name per reporting reviewer>"],
   "budget_reached": ["<short names whose checked field says budget reached>"],
   "tools": "<the first line of tools.txt, plus ', N failures kept' when it was a command>",
   "candidates": [
@@ -63,7 +64,7 @@ Write two files and nothing else.
     }
   ],
   "agreement": {
-    "1": [{"reviewer": "sonnet", "severity": "high"}, {"reviewer": "bugbot", "severity": "medium"}]
+    "1": [{"reviewer": "<seat>", "severity": "high"}, {"reviewer": "bugbot", "severity": "medium"}]
   },
   "duplicates_merged": 0,
   "checked_union": "one sentence that unions every reviewer's checked field",

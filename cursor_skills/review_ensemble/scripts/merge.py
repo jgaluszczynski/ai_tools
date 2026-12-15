@@ -492,12 +492,23 @@ def run(run_dir: Path, *, no_validator: bool = False) -> dict[str, Any]:
     normalized = load_json(run_dir / "normalized.json")
     if not isinstance(normalized, dict):
         raise MergeError("normalized.json must be an object")
-    verdicts = None if no_validator else load_verdicts(run_dir)
     changed_files = load_changed_files(run_dir)
     previous = load_previous(run_dir, no_validator=no_validator)
+    skipped = (
+        normalized.get("candidates") == []
+        and not previous
+        and not any(run_dir.glob("verdicts*.json"))
+    )
+    if skipped:
+        verdicts = {}
+    else:
+        verdicts = None if no_validator else load_verdicts(run_dir)
 
     result = merge(normalized, verdicts, changed_files, previous)
     coverage = build_coverage(normalized, result, no_validator=no_validator)
+    if skipped:
+        coverage["validator"] = "not needed"
+        result["verdict"]["sentence"] = "No findings to validate."
     summary = render_summary(result)
 
     (run_dir / "merged.json").write_text(

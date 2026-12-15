@@ -49,3 +49,5 @@ venv.bak/
 # Logs and local files
 *.log
 .DS_Store
+
+.cursor/
