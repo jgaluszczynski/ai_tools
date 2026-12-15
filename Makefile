@@ -8,6 +8,8 @@ lint/all: check-all
 test:
 	node har_recorder/test/parity_test.mjs
 	poetry run pytest cursor_skills/coding_model_preflight/tests cursor_skills/review_ensemble/tests
+	# Separate run: claude_skills reuses the script and test module names.
+	poetry run pytest -p no:cacheprovider claude_skills/review_ensemble/tests
 
 # Run linting tools
 lint:
