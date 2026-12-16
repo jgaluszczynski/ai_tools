@@ -25,8 +25,14 @@ ln -sfn "$PWD/claude_skills/review_ensemble" ~/.claude/skills/review-ensemble
 ```
 
 Invoke it with `/review-ensemble`, optionally followed by `lite`, `mid`,
-`high`, `delta`, `plan=<path>`, `opus=high|medium`, or `uncommitted`. The
-skill has `disable-model-invocation: true`, so it runs only when named.
+`high`, `delta`, `plan=<path>`, `opus=high|medium`, `uncommitted`, or
+`base=<rev>` (diff against that revision; never selects `delta`, and a
+later run never takes a delta from it). It runs only when you name it. The
+one exception: [batch_review_ensemble](../batch_review_ensemble/README.md)
+calls it once per commit, and only when every condition in "Who may start
+a run" in [SKILL.md](SKILL.md) holds. Those runs carry
+`caller=batch-review-ensemble`, never ask you anything, and hand back a
+result file instead of a pick list.
 
 Standing exclusions go in `.claude/review-ignore.md` (per repo) or
 `~/.claude/review-ignore.md` (every repo), one item per line.

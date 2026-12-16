@@ -143,12 +143,16 @@ def risky_hits(repo: Path, rev: str, files: list[str]) -> int:
 
 
 def find_previous_run(runs_dir: Path) -> Path | None:
-    """Latest completed branch-mode run in ``runs_dir``."""
+    """Latest completed branch-mode run in ``runs_dir``. Runs marked
+    ``pinned_base`` (an explicit ``base=``) reviewed only part of the branch,
+    so a delta from them would skip the rest; they are never used."""
     if not runs_dir.is_dir():
         return None
     for run in sorted(runs_dir.iterdir(), reverse=True):
         needed = ("report.md", "merged.json", "head_sha", "diff_mode")
         if not all((run / name).is_file() for name in needed):
+            continue
+        if (run / "pinned_base").exists():
             continue
         if (run / "diff_mode").read_text().strip() == "branch":
             return run
@@ -274,10 +278,14 @@ def select(
     diff_mode: str,
     override: str | None,
     opus: str | None = None,
+    no_delta: bool = False,
 ) -> dict[str, str]:
+    """``no_delta`` ignores earlier runs: the caller fixed the base itself
+    (``base=``), so a second-round delta would review the wrong range."""
     rev = base if diff_mode == "branch" else "HEAD"
     full_files, full_lines = diff_stats(repo, rev)
-    prev = find_previous_run(runs_dir) if diff_mode == "branch" else None
+    use_runs = diff_mode == "branch" and not no_delta
+    prev = find_previous_run(runs_dir) if use_runs else None
     prev_sha = (prev / "head_sha").read_text().strip() if prev else None
     relation = prev_relation(repo, prev_sha) if prev_sha else None
     delta_files: list[str] = []
@@ -329,6 +337,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--override", choices=OVERRIDES)
     parser.add_argument("--opus", choices=("medium", "high"))
+    parser.add_argument(
+        "--no-delta",
+        action="store_true",
+        help="Ignore earlier runs (explicit base=); never select delta",
+    )
     return parser
 
 
@@ -342,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
             args.diff_mode,
             args.override,
             args.opus,
+            args.no_delta,
         )
     except subprocess.CalledProcessError as exc:
         sys.stderr.write(f"select_error: {exc.stderr.strip() or exc}\n")
