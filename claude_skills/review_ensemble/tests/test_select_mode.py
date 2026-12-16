@@ -328,6 +328,15 @@ def test_select_end_to_end(tmp_path):
     uncommitted = select_mode.select(repo, runs, base, "uncommitted", None)
     assert uncommitted["MODE"] != "delta"
 
+    later = complete_run(runs, "20260102-000000", head(repo))
+    (later / "pinned_base").write_text(base + "\n")
+    assert select_mode.find_previous_run(runs) == prev
+
+    pinned = select_mode.select(repo, runs, base, "branch", None, no_delta=True)
+    assert pinned["MODE"] == "lite"
+    assert pinned["PREV_RUN"] == ""
+    assert pinned["PREV_SHA"] == ""
+
 
 def test_risky_hits_counts_changed_lines_not_lockfiles(tmp_path):
     repo = tmp_path / "repo"
