@@ -10,6 +10,7 @@ test:
 	poetry run pytest cursor_skills/coding_model_preflight/tests cursor_skills/review_ensemble/tests cursor_skills/backlog_link/tests
 	# Separate run: claude_skills reuses the script and test module names.
 	poetry run pytest -p no:cacheprovider claude_skills/review_ensemble/tests
+	poetry run pytest -p no:cacheprovider claude_skills/slide_deck/tests
 
 # Run linting tools
 lint:
