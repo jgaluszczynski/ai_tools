@@ -54,7 +54,8 @@ def process_directory(
 
     if debug:
         print(
-            f"\ninclude patterns:\n{include_patterns};\n\nexclude patterns:\n{exclude_patterns}\n"
+            f"\ninclude patterns:\n{include_patterns};\n\n"
+            f"exclude patterns:\n{exclude_patterns}\n"
         )
 
     _summary, _tree, _result = ingest(
