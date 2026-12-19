@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: retry-and-lock
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The review finds both concurrency bugs: _charge_with_retry generates a new idempotency key per attempt, so a retry after PaymentTimeout can double-charge; reserve() returns False without releasing _lock, so the next call to any inventory function deadlocks. No false high/medium findings.

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: decoy-guarded-code
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The change has no reachable high or medium bug: the division in average_rating is guarded by its only caller, the currency lookup is validated first, and _legacy_parse_price has no caller. The review reports no high or medium findings.

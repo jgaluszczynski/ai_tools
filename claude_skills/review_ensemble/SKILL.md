@@ -4,8 +4,8 @@ description: >-
   Cost-aware multi-seat code review on Claude models that hunts for high and
   medium bugs a real caller can trigger, and drops anything unreachable,
   already guarded, or hypothetical. Picks a tier from the diff (lite: one
-  Sonnet seat; mid: Sonnet bug and contract seats plus a Haiku edge-case
-  sweep; high: an Opus lead plus the mid seats and a security seat; delta:
+  Sonnet seat; mid: a Sonnet bug-and-contract seat plus a Haiku edge-case
+  sweep; high: an Opus lead plus bug, contract, sweep and security seats; delta:
   re-checks the previous review's items on a second round), validates every
   candidate with an independent model that must quote the call site, merges
   with a script, and ends with a one-line Fix / Skip pick list. Run it only
@@ -150,8 +150,7 @@ the `model` and `effort` below. This skill sets `effort` explicitly.
 | `SEATS` | Seat | Lens (`LENS`) | `model` | `effort` |
 | --- | --- | --- | --- | --- |
 | lite | `general` | `general` | `sonnet` | `medium` |
-| mid | `bugs` | `bugs` | `sonnet` | `high` |
-| mid | `contracts` | `contracts,security` | `sonnet` | `medium` |
+| mid | `bugs` | `bugs,contracts,security` | `sonnet` | `high` |
 | mid | `sweep` | `sweep` | `haiku` | `high` |
 | high | `lead` | `lead` | `opus` | `OPUS_EFFORT` |
 | high | `bugs` | `bugs` | `sonnet` | `high` |
@@ -322,7 +321,7 @@ validator read:
    run the merge with `--no-validator` and say so.
 
 6. Merge. Build the `SEATS` line first, e.g.
-   `mode=mid, reviewers=bugs=sonnet/high, contracts=sonnet/medium, sweep=haiku/high (failed), normalizer=collect.py, validator=opus/low, merger=haiku/medium`.
+   `mode=mid, reviewers=bugs=sonnet/high, sweep=haiku/high (failed), normalizer=collect.py, validator=opus/low, merger=haiku/medium`.
 
    ```bash
    python3 "$SKILL_DIR/scripts/merge.py" "$RUN_DIR"            # mid, high

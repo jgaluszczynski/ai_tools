@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: mid-cross-file-units
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The review finds two bugs that need files outside the diff: charge_invoice passes a dollar float to PaymentClient.charge, which takes integer cents (undercharges 100x), and recent_orders compares a naive datetime.now() with tz-aware created_at (TypeError on every /dashboard call). No false high/medium findings.
