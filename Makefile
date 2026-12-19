@@ -11,6 +11,7 @@ test:
 	# Separate run: claude_skills reuses the script and test module names.
 	poetry run pytest -p no:cacheprovider claude_skills/review_ensemble/tests
 	poetry run pytest -p no:cacheprovider claude_skills/slide_deck/tests
+	poetry run pytest -p no:cacheprovider cursor_skills/workday/tests
 
 # Run linting tools
 lint:

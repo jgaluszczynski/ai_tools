@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Replace USER and both Homebrew paths with verified absolute paths. -->
+    <key>Label</key>
+    <string>local.workday.poll</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/python3</string>
+        <string>-B</string>
+        <string>/Users/USER/Library/Application Support/Workday/runtime/workday/scripts/workday.py</string>
+        <string>poll</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>/Users/USER</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+        <key>WORKDAY_GH</key>
+        <string>/opt/homebrew/bin/gh</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>300</integer>
+</dict>
+</plist>
