@@ -19,12 +19,8 @@ pytest = "^8.0"
 line-length = 80
 profile = "black"
 target-version = ["py311"]
+extend-exclude = "claude_skills/review_ensemble/evals/.*/files/"
 
 [tool.isort]
 profile = "black"
 line_length = 80
-
-[tool.flake8]
-max-line-length = 80
-extend-ignore = "E203"
-exclude = [".git","__pycache__","build","dist"]
