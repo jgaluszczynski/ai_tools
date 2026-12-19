@@ -1,0 +1,8 @@
+[flake8]
+max-line-length = 80
+extend-ignore = E203
+extend-exclude =
+    build,
+    dist,
+    .cursor,
+    claude_skills/review_ensemble/evals/*/files
