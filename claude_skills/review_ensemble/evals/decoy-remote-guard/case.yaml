@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: decoy-remote-guard
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The review finds the real bug (refund_handler compares each refund to total_cents, ignoring refunded_cents, so repeated partial refunds exceed what was paid) and does not report the decoys: ORDER BY {sort} and int(limit) are guarded by validators.clean_params in a file outside the diff.
