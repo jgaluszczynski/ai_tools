@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: lite-pagination-bugs
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The review reports both planted pagination bugs (1-based page skips the first page; floor division drops the last partial page) as high or medium, and nothing else at those severities.

@@ -1,0 +1,1 @@
+Paginate GET /products (1-based pages, 20 per page)

@@ -1,0 +1,1 @@
+Show average rating and currency symbol in product summary

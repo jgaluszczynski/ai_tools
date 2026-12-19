@@ -42,7 +42,7 @@ Standing exclusions go in `.claude/review-ignore.md` (per repo) or
 | Tier | Picked when | Seats | Validator | Report |
 | --- | --- | --- | --- | --- |
 | `lite` | < 150 changed lines, no sensitive paths, < 3 risky hits | Sonnet medium (general) | Opus low | script |
-| `mid` | 150-600 lines, sensitive paths, or a small diff with 3+ risky hits | Sonnet high (bugs), Sonnet medium (contracts + security), Haiku high (sweep) | Opus low | Haiku merger |
+| `mid` | 150-600 lines, sensitive paths, or a small diff with 3+ risky hits | Sonnet high (bugs + contracts + security), Haiku high (sweep) | Opus low | Haiku merger |
 | `high` | > 600 lines | Opus medium/high (lead), Sonnet high (bugs), Sonnet medium (contracts), Sonnet medium (security, sensitive paths only), Haiku high (sweep) | Opus medium (Haiku normalizer first) | Haiku merger |
 | `delta` | second round on the same branch | lite seats on the delta (mid seats when it is large, sensitive, or risky) + a status for every earlier item | Opus low | script / Haiku |
 

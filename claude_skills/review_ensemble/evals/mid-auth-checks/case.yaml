@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: mid-auth-checks
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The review reports both planted auth bugs (inverted expiry check accepts expired tokens; role check passes any active user) as high, and nothing else at high or medium.
