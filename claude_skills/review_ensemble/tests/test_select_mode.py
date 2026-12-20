@@ -639,3 +639,39 @@ def test_def_name(line, name):
 )
 def test_new_path(raw, path):
     assert select_mode._new_path(raw) == path
+
+
+@pytest.mark.parametrize(
+    "line,in_doc,code,still_doc",
+    [
+        ("    if x and y:", False, "    if x and y:", False),
+        ("    # wait for the lock if needed", False, "", False),
+        ('    msg = "retry if it fails"', False, "    msg = ", False),
+        ('    """Return rows for the page.', False, "", True),
+        ("    if this happens, stop", True, "", True),
+        ('    """', True, "", False),
+        ('    """One-line docstring for x."""', False, "", False),
+    ],
+)
+def test_code_part_skips_prose(line, in_doc, code, still_doc):
+    assert select_mode.code_part(line, in_doc) == (code, still_doc)
+
+
+def test_comments_and_docstrings_add_no_decision_points(tmp_path):
+    repo, base = make_repo(tmp_path, {"app.py": "x = 1\n"})
+    write(
+        repo,
+        {
+            "app.py": (
+                "def load():\n"
+                '    """Load rows for the page if any.\n\n'
+                "    Loops while there is more, for each page.\n"
+                '    """\n'
+                "    # if the cache is cold, wait for it\n"
+                '    return "if or for"\n'
+            )
+        },
+    )
+    commit(repo)
+    signals = select_mode.complexity(repo, base).signals
+    assert not any("decision points" in s for s in signals)

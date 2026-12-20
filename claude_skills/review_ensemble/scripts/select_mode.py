@@ -88,6 +88,11 @@ BRANCH_PATTERN = re.compile(
     r"(?<![\w$])(if|elif|for|foreach|while|case|catch|except|when|match|"
     r"guard|unless|until)(?![\w$])|&&|\|\|"
 )
+COMMENT_PREFIXES = ("#", "//", "/*", "*", "--", ";", "<!--")
+STRING_PATTERN = re.compile(
+    r"(\"[^\"\\\n]*(?:\\.[^\"\\\n]*)*\"" r"|'[^'\\\n]*(?:\\.[^'\\\n]*)*')"
+)
+DOC_QUOTES = ('"""', "'''")
 # A definition line, in most languages: the name is group 1.
 DEF_PATTERN = re.compile(
     r"^\s*(?:@\w+\s+)?(?:export\s+)?(?:default\s+)?"
@@ -182,6 +187,22 @@ def is_light(path: str) -> bool:
     return is_lockfile(path) or is_prose(path)
 
 
+def code_part(text: str, in_doc: bool) -> tuple[str, bool]:
+    """The code on one line, without comments, string literals and
+    docstring bodies, so English words like "for" and "if" in prose do not
+    count as decision points. ``in_doc`` carries an open triple-quoted
+    string from line to line."""
+    stripped = text.strip()
+    quotes = sum(stripped.count(q) for q in DOC_QUOTES)
+    if in_doc:
+        return "", quotes % 2 == 0
+    if quotes % 2 == 1:
+        return "", True
+    if quotes or stripped.startswith(COMMENT_PREFIXES):
+        return "", False
+    return STRING_PATTERN.sub("", text), False
+
+
 def is_test(path: str) -> bool:
     return bool(TEST_PATTERN.search(path))
 
@@ -257,9 +278,11 @@ def _scan(repo: Path, rev: str) -> _Scan:
             scan.contracts.append(path)
     patch = git(repo, "diff", "-U0", "-M", "-w", rev, check=False).stdout
     path, code, header = "", False, False
+    doc = {"+": False, "-": False}
     for line in patch.splitlines():
         if line.startswith("diff --git"):
             header, code = True, False
+            doc = {"+": False, "-": False}
             continue
         if header and line.startswith("+++ "):
             path = line[4:].removeprefix("b/")
@@ -282,6 +305,7 @@ def _scan(repo: Path, rev: str) -> _Scan:
             scan.symbols.add(name)
             if sign == "-":
                 scan.signatures.add(name)
+        text, doc[sign] = code_part(text, doc[sign])
         hits = len(BRANCH_PATTERN.findall(text))
         if sign == "+":
             scan.branches_added += hits
@@ -305,8 +329,10 @@ def _scan(repo: Path, rev: str) -> _Scan:
         scan.logic_lines += len(rows)
         if is_contract(path):
             scan.contracts.append(path)
+        in_doc = False
         for row in rows:
-            scan.branches_added += len(BRANCH_PATTERN.findall(row))
+            code_text, in_doc = code_part(row, in_doc)
+            scan.branches_added += len(BRANCH_PATTERN.findall(code_text))
             name = def_name(row)
             if name:
                 scan.symbols.add(name)
