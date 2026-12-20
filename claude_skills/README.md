@@ -6,7 +6,7 @@ Sonnet 5.5, Opus 5.5, and Fable 5.2.
 
 | Skill | Command | What it does |
 | --- | --- | --- |
-| [review_ensemble](review_ensemble/README.md) | `/review-ensemble [lite\|mid\|high\|delta] [plan=<path>] [opus=high]` | Tiered multi-seat code review that reports only high and medium bugs a real caller can trigger |
+| [review_ensemble](review_ensemble/README.md) | `/review-ensemble [lite\|mid\|high\|delta] [plan=<path>] [opus=high]` | Multi-seat code review, tiered by complexity rather than size, that reports only high and medium bugs a real caller can trigger |
 | [impl_plan](impl_plan/README.md) | `/impl-plan <task>` or `/impl-plan amend <plan> <change>` | Review-hardened implementation plan before coding |
 | [batch_review_ensemble](batch_review_ensemble/README.md) | `/batch-review-ensemble [<sha>...\|<a>..<b>\|last=<n>\|pr=<n>] [lite\|mid\|high] [no fix]` | Reviews commits one by one in worktrees, fixes them with subagents, merges the fixes back, then runs lint, tests, and a lite review on the merged branch (Claude only, no Cursor version) |
 | [slide_deck](slide_deck/README.md) | `/slide-deck <file.md>\|pr=<n>\|branch=<b>\|diff\|path=<p>\|flow=<what> [theme=dark] [fonts=…]` | Turns Markdown or an implementation (PR, branch, diff, path, flow) into one offline HTML slide deck with notes, a light/dark toggle and an overflow check |
@@ -32,8 +32,10 @@ Claude Code loads symlinked skill directories; restart a running session
 (or start a new one) to see the commands. `impl-plan`,
 `batch-review-ensemble` and `slide-deck` set `disable-model-invocation: true`, so they run
 only when you type them. `review-ensemble` also runs only when you type
-it, with one exception: a `/batch-review-ensemble` run you typed may call
-it, under the strict conditions in its SKILL.md ("Who may start a run"). `catch-up` is the opposite: its description is the trigger, so writing
+it, with two exceptions under the strict conditions in its SKILL.md ("Who
+may start a run"): a `/batch-review-ensemble` run you typed may call it,
+and a team-loop dispatcher may start it in a `task/*` worktree with
+`caller=team-loop`. `catch-up` is the opposite: its description is the trigger, so writing
 "catch up" or "catch me up" starts it.
 
 ## Model policy

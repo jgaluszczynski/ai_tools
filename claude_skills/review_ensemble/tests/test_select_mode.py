@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -19,9 +20,9 @@ def choose(override=None, **kwargs):
         "prev_sha": None,
         "relation": None,
         "full_files": ["src/app.py"],
-        "full_lines": 400,
+        "full": select_mode.Complexity(6, ["sample"]),
         "delta_files": [],
-        "delta_lines": 0,
+        "delta": select_mode.Complexity(),
     }
     args.update(kwargs)
     return select_mode.choose_mode(override, **args)
@@ -96,30 +97,42 @@ def test_opus_ignores_prose_for_wide_signal():
     )
 
 
-def test_first_small_review_is_lite():
-    assert choose(full_lines=149) == ("lite", "lite", "149 changed lines")
+def score(points, *signals):
+    return select_mode.Complexity(points, list(signals))
+
+
+def test_first_simple_review_is_lite():
+    assert choose(full=score(3, "149 lines")) == (
+        "lite",
+        "lite",
+        "complexity 3 (149 lines)",
+    )
 
 
 @pytest.mark.parametrize(
-    "lines,tier", [(150, "mid"), (600, "mid"), (601, "high"), (5000, "high")]
+    "points,tier",
+    [(0, "lite"), (4, "lite"), (5, "mid"), (10, "mid"), (11, "high")],
 )
-def test_size_picks_tier(lines, tier):
-    assert choose(full_lines=lines)[:2] == (tier, tier)
+def test_score_picks_tier(points, tier):
+    assert choose(full=score(points, "x"))[:2] == (tier, tier)
 
 
 def test_sensitive_path_lifts_lite_to_mid():
     mode, seats, reason = choose(
-        full_files=["src/app.py", ".github/workflows/ci.yml"], full_lines=10
+        full_files=["src/app.py", ".github/workflows/ci.yml"],
+        full=score(1, "10 lines"),
     )
     assert (mode, seats) == ("mid", "mid")
     assert ".github/workflows/ci.yml" in reason
 
 
 def test_risky_small_change_is_lifted_to_mid():
-    mode, seats, reason = choose(full_lines=80, full_risky=3)
+    mode, seats, reason = choose(full=score(4, "80 lines"), full_risky=3)
     assert (mode, seats) == ("mid", "mid")
-    assert reason == "80 changed lines; " + select_mode.RISKY_NOTE
-    assert choose(full_lines=80, full_risky=2)[0] == "lite"
+    assert reason == (
+        "complexity 4 (80 lines); lifted to mid: " + select_mode.RISKY_NOTE
+    )
+    assert choose(full=score(4, "80 lines"), full_risky=2)[0] == "lite"
 
 
 def test_risky_delta_runs_mid_seats():
@@ -127,7 +140,7 @@ def test_risky_delta_runs_mid_seats():
         prev_sha="abc1234",
         relation="ancestor",
         delta_files=["src/jobs.py"],
-        delta_lines=20,
+        delta=score(1, "20 lines"),
         delta_risky=4,
     )
     assert (mode, seats) == ("delta", "mid")
@@ -135,7 +148,11 @@ def test_risky_delta_runs_mid_seats():
 
 
 def test_large_sensitive_change_is_high():
-    assert choose(full_files=["src/auth.py"], full_lines=700)[0] == "high"
+    assert choose(full_files=["src/auth.py"], full=score(12, "x"))[0] == "high"
+
+
+def test_small_sensitive_change_is_mid():
+    assert choose(full_files=["src/auth.py"], full=score(0))[0] == "mid"
 
 
 def test_second_round_is_delta_on_lite_seats():
@@ -143,7 +160,7 @@ def test_second_round_is_delta_on_lite_seats():
         prev_sha="3f2a91c0ffee",
         relation="ancestor",
         delta_files=["src/app.py"],
-        delta_lines=40,
+        delta=score(1, "40 lines"),
     )
     assert (mode, seats) == ("delta", "lite")
     assert "3f2a91c" in reason
@@ -165,14 +182,15 @@ def test_second_round_checks_only_delta_paths_for_sensitivity():
     assert (mode, seats) == ("delta", "mid")
 
 
-def test_large_delta_runs_mid_seats():
-    mode, seats, _ = choose(
+def test_complex_delta_runs_mid_seats():
+    mode, seats, reason = choose(
         prev_sha="abc1234",
         relation="ancestor",
         delta_files=["src/app.py"],
-        delta_lines=700,
+        delta=score(5, "12 files reference the changed code"),
     )
     assert (mode, seats) == ("delta", "mid")
+    assert "12 files reference" in reason
 
 
 def test_second_round_without_changes_is_none():
@@ -396,7 +414,8 @@ def test_main_prints_shell_assignments(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "MODE=lite\n" in out
     assert "SEATS=lite\n" in out
-    assert "MODE_REASON='0 changed lines'\n" in out
+    assert "MODE_REASON='complexity 0 (trivial change)'\n" in out
+    assert "SCORE=0\n" in out
 
 
 def test_bad_base_is_select_error(tmp_path, capsys):
@@ -408,3 +427,215 @@ def test_bad_base_is_select_error(tmp_path, capsys):
     )
     assert code == 2
     assert "select_error:" in capsys.readouterr().err
+
+
+# Complexity score, on real repositories.
+
+
+def make_repo(tmp_path, files):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    write(repo, files)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    return repo, head(repo)
+
+
+def write(repo, files):
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def commit(repo, msg="change"):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", msg)
+
+
+def test_pure_rename_of_a_large_file_scores_zero(tmp_path):
+    body = "".join(
+        f"def f{i}(x):\n    if x:\n        return {i}\n" for i in range(200)
+    )
+    repo, base = make_repo(tmp_path, {"old/big.py": body})
+    (repo / "new").mkdir()
+    git(repo, "mv", "old/big.py", "new/big.py")
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert result.score == 0
+    assert result.reason() == "complexity 0 (trivial change)"
+
+
+def test_whitespace_only_reformat_scores_zero(tmp_path):
+    body = "".join(f"x{i} = {i}\n" for i in range(300))
+    repo, base = make_repo(tmp_path, {"app.py": body})
+    write(repo, {"app.py": body.replace(" = ", "  =  ")})
+    commit(repo)
+    assert select_mode.complexity(repo, base).score == 0
+
+
+def test_large_flat_data_change_stays_below_high(tmp_path):
+    repo, base = make_repo(
+        tmp_path, {"app.py": "x = 1\n", "tests/test_app.py": "x\n"}
+    )
+    write(
+        repo,
+        {
+            "app.py": "".join(f"ROW_{i} = {i}\n" for i in range(800)),
+            "tests/test_app.py": "y\n",
+        },
+    )
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert result.score == select_mode.MAX_SIZE_POINTS
+    assert select_mode.tier_for(result.score, False) == "mid"
+
+
+def test_small_change_to_widely_used_function_is_high(tmp_path):
+    files = {
+        "core/money.py": (
+            "def convert_amount(value, rate):\n    return value * rate\n"
+        ),
+    }
+    for i in range(30):
+        files[f"svc/s{i}.py"] = (
+            "from core.money import convert_amount\n"
+            f"total = convert_amount({i}, 2)\n"
+        )
+    repo, base = make_repo(tmp_path, files)
+    write(
+        repo,
+        {
+            "core/money.py": (
+                "def convert_amount(value, rate, currency):\n"
+                "    if currency is None or rate <= 0:\n"
+                "        raise ValueError(currency)\n"
+                "    if currency == 'JPY':\n"
+                "        return round(value * rate)\n"
+                "    for fee in FEES:\n"
+                "        value -= fee\n"
+                "    return value * rate\n"
+            )
+        },
+    )
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert "30 files reference the changed code" in result.signals
+    assert "signature changed: convert_amount" in result.signals
+    assert select_mode.tier_for(result.score, False) == "high"
+
+
+def test_fan_in_ignores_the_changed_files_themselves(tmp_path):
+    repo, base = make_repo(
+        tmp_path,
+        {
+            "a.py": "def helper_thing():\n    return 1\n",
+            "b.py": "from a import helper_thing\n",
+        },
+    )
+    write(
+        repo,
+        {
+            "a.py": "def helper_thing():\n    return 2\n",
+            "b.py": "from a import helper_thing\nhelper_thing()\n",
+        },
+    )
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert not any("reference" in s for s in result.signals)
+
+
+def test_decision_points_count(tmp_path):
+    repo, base = make_repo(
+        tmp_path, {"app.py": "x = 1\n", "tests/test_app.py": "x\n"}
+    )
+    code = "".join(
+        f"def f{i}(a, b):\n    if a and b:\n        return 1\n"
+        f"    while a or b:\n        a -= 1\n"
+        for i in range(4)
+    )
+    write(repo, {"app.py": code, "tests/test_app.py": "y\n"})
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert "8 decision points added" in result.signals
+
+
+def test_tests_count_half_and_satisfy_the_test_signal(tmp_path):
+    repo, base = make_repo(tmp_path, {"app.py": "x = 1\n"})
+    write(
+        repo,
+        {
+            "app.py": "".join(f"y{i} = {i}\n" for i in range(30)),
+            "tests/test_app.py": "".join(f"t{i} = {i}\n" for i in range(200)),
+        },
+    )
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert "131 lines" in result.signals
+    assert "no test file changed" not in result.signals
+
+
+def test_logic_without_tests_is_flagged(tmp_path):
+    repo, base = make_repo(tmp_path, {"app.py": "x = 1\n"})
+    write(repo, {"app.py": "".join(f"y{i} = {i}\n" for i in range(30))})
+    commit(repo)
+    assert "no test file changed" in select_mode.complexity(repo, base).signals
+
+
+def test_contract_file_counts(tmp_path):
+    repo, base = make_repo(tmp_path, {"api/schema.proto": "message A {}\n"})
+    write(repo, {"api/schema.proto": "message A { int32 b = 1; }\n"})
+    commit(repo)
+    result = select_mode.complexity(repo, base)
+    assert any(
+        s.startswith("contract file api/schema.proto") for s in result.signals
+    )
+
+
+def test_earlier_high_findings_raise_the_score(tmp_path):
+    repo, base = make_repo(tmp_path, {"jobs.py": "x = 1\n"})
+    write(repo, {"jobs.py": "x = 2\n"})
+    commit(repo)
+    runs_root = tmp_path / "review-ensemble"
+    other = runs_root / "feature_old" / "20260101-000000"
+    other.mkdir(parents=True)
+    (other / "merged.json").write_text(
+        json.dumps({"rows": [{"file": "jobs.py", "severity": "high"}]})
+    )
+    mine = runs_root / "this_branch"
+    history = select_mode.past_high_files(runs_root, mine)
+    assert history == {"jobs.py"}
+    result = select_mode.complexity(repo, base, history=history)
+    assert "earlier high findings in jobs.py" in result.signals
+    assert select_mode.past_high_files(runs_root, other.parent) == set()
+
+
+@pytest.mark.parametrize(
+    "line,name",
+    [
+        ("def load_rows(path):", "load_rows"),
+        ("    async def fetch(self):", "fetch"),
+        ("export function parseQuery(q) {", "parseQuery"),
+        ("export const useThing = (a) => a", "useThing"),
+        ("func (s *Server) Handle(w http.ResponseWriter) {", "Handle"),
+        ("pub fn decode(buf: &[u8]) -> Result<()> {", "decode"),
+        ("public class OrderService {", "OrderService"),
+        ("x = compute()", None),
+    ],
+)
+def test_def_name(line, name):
+    assert select_mode.def_name(line) == name
+
+
+@pytest.mark.parametrize(
+    "raw,path",
+    [
+        ("old/a.py => new/a.py", "new/a.py"),
+        ("src/{old => new}/a.py", "src/new/a.py"),
+        ("src/{ => sub}/a.py", "src/sub/a.py"),
+        ("src/a.py", "src/a.py"),
+    ],
+)
+def test_new_path(raw, path):
+    assert select_mode._new_path(raw) == path

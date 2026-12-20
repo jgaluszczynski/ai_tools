@@ -41,10 +41,10 @@ Standing exclusions go in `.claude/review-ignore.md` (per repo) or
 
 | Tier | Picked when | Seats | Validator | Report |
 | --- | --- | --- | --- | --- |
-| `lite` | < 150 changed lines, no sensitive paths, < 3 risky hits | Sonnet medium (general) | Opus low | script |
-| `mid` | 150-600 lines, sensitive paths, or a small diff with 3+ risky hits | Sonnet high (bugs + contracts + security), Haiku high (sweep) | Opus low | Haiku merger |
-| `high` | > 600 lines | Opus medium/high (lead), Sonnet high (bugs), Sonnet medium (contracts), Sonnet medium (security, sensitive paths only), Haiku high (sweep) | Opus medium (Haiku normalizer first) | Haiku merger |
-| `delta` | second round on the same branch | lite seats on the delta (mid seats when it is large, sensitive, or risky) + a status for every earlier item | Opus low | script / Haiku |
+| `lite` | complexity score 0-4, no sensitive paths, < 3 risky hits | Sonnet medium (general) | Opus low | script |
+| `mid` | score 5-10, sensitive paths, or a lite diff with 3+ risky hits | Sonnet high (bugs + contracts + security), Haiku high (sweep) | Opus low | Haiku merger |
+| `high` | score 11+ | Opus medium/high (lead), Sonnet high (bugs), Sonnet medium (contracts), Sonnet medium (security, sensitive paths only), Haiku high (sweep) | Opus medium (Haiku normalizer first) | Haiku merger |
+| `delta` | second round on the same branch | lite seats on the delta (mid seats when it scores 5+, is sensitive, or is risky) + a status for every earlier item | Opus low | script / Haiku |
 
 Prices per million tokens, input / output: Haiku 5.5 $0.10 / $0.50,
 Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20, Fable 5.2 $8 / $40 (snapshot
@@ -52,10 +52,35 @@ Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20, Fable 5.2 $8 / $40 (snapshot
 lite and delta about 1.5-2, mid about 3.5, high about 7-8. These are
 estimates from seat counts and prices, not measurements.
 
+The complexity score measures what makes a change hard to review rather
+than how long it is. A 600-line rename or reformat scores 0. A 10-line
+change to a function that 30 other files call, with a new parameter, is
+`high`. Points:
+
+| Signal | Points |
+| --- | --- |
+| Changed lines (renames and whitespace excluded, tests at half) | 1 per 50, at most 6 |
+| Decision points added (`if`, `for`, `while`, `case`, `catch`, `&&`, `\|\|`, ...) | 1 per 2, at most 8 |
+| Files outside the diff that reference a changed symbol | 3+: 2, 10+: 4, 25+: 7 |
+| Changed or removed definition that other files call | 3 each, at most 6 |
+| Contract file (schema, API spec, package manifest, `__init__.py`) | 3 |
+| 3+ risky hits | 3 |
+| 20+ logic lines and no test file changed | 2 |
+| File with a `high` finding in an earlier review of any branch | 2 each, at most 4 |
+
 Risky hits are changed lines or paths about locks, threads, atomics,
 transactions, migrations, caching, or retries. Prose files (`.md`, `.rst`,
-`.txt`, ...) and whole-file deletions are reviewed but never size the
-tier.
+`.txt`, ...), lockfiles and whole-file deletions are reviewed but never
+score.
+
+### Team-loop mode
+
+An agent-team dispatcher can review a task's draft PR between fix rounds
+with `claude -p "/review-ensemble caller=team-loop repo=<worktree>
+result=<file> plan=<task file>"`. It runs only in a `task/*` worktree of a
+repository that has `orchestrator/rules.yml`, writes its result under
+`<git common dir>/team-loop/`, asks nothing, and never applies fixes. See
+"Who may start a run" in SKILL.md.
 
 The coordinating turn (running the scripts, launching seats, printing the
 summary) runs on Sonnet at medium effort through the skill's `model` and

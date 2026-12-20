@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Pick the review-ensemble tier (lite, mid, high, delta) for a branch.
 
+The base tier comes from a complexity score, not from the changed-line
+count: complexity added (new decision points), blast radius (files outside
+the diff that reference the changed symbols), changed signatures and
+contract files, a missing test change, risky code, and earlier ``high``
+findings on the same files. Size still counts, but capped, and renames and
+whitespace-only changes are not counted. See ``complexity``.
+
 Prints shell assignments for ``eval``:
 
 - ``MODE``: ``lite``, ``mid``, ``high``, ``delta``, or ``none`` (nothing
@@ -11,22 +18,42 @@ Prints shell assignments for ``eval``:
 - ``OPUS_EFFORT``: ``medium`` or ``high`` for the Opus lead seat (only used
   when ``SEATS=high``), with ``OPUS_REASON``.
 - ``SENSITIVE``: ``1`` when the reviewed range touches a sensitive path.
+- ``SCORE``: the complexity score of the reviewed range (the delta in
+  ``delta`` mode).
 - ``MODE_REASON``, ``PREV_RUN``, ``PREV_SHA``.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shlex
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TIERS = ("lite", "mid", "high")
 OVERRIDES = (*TIERS, "delta")
-LITE_MAX_LINES = 150
-MID_MAX_LINES = 600
+# Complexity score cut-offs: up to LITE_MAX_SCORE is lite, up to
+# MID_MAX_SCORE is mid, above is high. Points per signal are in
+# ``complexity``.
+LITE_MAX_SCORE = 4
+MID_MAX_SCORE = 10
+LINES_PER_POINT = 50
+MAX_SIZE_POINTS = 6
+MAX_BRANCH_POINTS = 8
+FAN_IN_POINTS = ((25, 7), (10, 4), (3, 2))
+SIGNATURE_POINTS = 3
+MAX_SIGNATURE_POINTS = 6
+CONTRACT_POINTS = 3
+RISKY_POINTS = 3
+UNTESTED_POINTS = 2
+UNTESTED_MIN_LINES = 20
+HISTORY_POINTS = 2
+MAX_HISTORY_POINTS = 4
+MAX_SYMBOLS = 30
 VERY_LARGE_LINES = 1500
 WIDE_FILES = 25
 WIDE_DIRS = 3
@@ -55,6 +82,60 @@ RISKY_PATTERN = re.compile(
     r"migrat[a-z]*|cache[sd]?|caching|invalidat[a-z]*|retry|retries|"
     r"idempoten[a-z]*)(?![a-z])",
     re.IGNORECASE,
+)
+# Decision points: each one is a new path through the code to review.
+BRANCH_PATTERN = re.compile(
+    r"(?<![\w$])(if|elif|for|foreach|while|case|catch|except|when|match|"
+    r"guard|unless|until)(?![\w$])|&&|\|\|"
+)
+# A definition line, in most languages: the name is group 1.
+DEF_PATTERN = re.compile(
+    r"^\s*(?:@\w+\s+)?(?:export\s+)?(?:default\s+)?"
+    r"(?:(?:public|private|protected|internal|static|async|final|abstract|"
+    r"override|virtual|pub(?:\([^)]*\))?|unsafe|extern|inline)\s+)*"
+    r"(?:def|function\*?|func|fn|class|interface|struct|enum|trait|module)"
+    r"\s+(?:\([^)]*\)\s*)?([A-Za-z_$][\w$]*)"
+    r"|^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+    r"(?:async\s*)?(?:\(|function\b|[A-Za-z_$][\w$]*\s*=>)"
+)
+# Names too common to say anything about callers.
+COMMON_SYMBOLS = {
+    "main",
+    "init",
+    "__init__",
+    "setup",
+    "teardown",
+    "run",
+    "test",
+    "self",
+    "this",
+    "data",
+    "value",
+    "result",
+    "config",
+    "default",
+    "index",
+    "props",
+    "render",
+    "handler",
+    "callback",
+    "options",
+    "args",
+    "kwargs",
+    "name",
+}
+# Interface files: a change here reaches consumers outside the repo.
+CONTRACT_PATTERN = re.compile(
+    r"\.(proto|graphql|gql|avsc|thrift)$"
+    r"|(^|/)(openapi|swagger)[^/]*\.(ya?ml|json)$"
+    r"|(^|/)schemas?(/|\.)|\.d\.ts$|(^|/)api/|(^|/)__init__\.py$"
+    r"|(^|/)(pyproject\.toml|package\.json|setup\.cfg|setup\.py|go\.mod|"
+    r"Cargo\.toml)$",
+    re.IGNORECASE,
+)
+TEST_PATTERN = re.compile(
+    r"(^|/)(tests?|spec|specs|__tests__|testing)/|(^|/)test_[^/]*$"
+    r"|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$|Tests?\.[a-z]+$"
 )
 PROSE_SUFFIXES = {".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"}
 LOCKFILES = {
@@ -99,6 +180,246 @@ def is_lockfile(path: str) -> bool:
 def is_light(path: str) -> bool:
     """Files whose lines do not count toward the tier or the Opus signals."""
     return is_lockfile(path) or is_prose(path)
+
+
+def is_test(path: str) -> bool:
+    return bool(TEST_PATTERN.search(path))
+
+
+def is_contract(path: str) -> bool:
+    return not is_prose(path) and bool(CONTRACT_PATTERN.search(path))
+
+
+def def_name(line: str) -> str | None:
+    match = DEF_PATTERN.match(line)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+@dataclass
+class Complexity:
+    """A score and the signals behind it, for ``MODE_REASON``."""
+
+    score: int = 0
+    signals: list[str] = field(default_factory=list)
+
+    def reason(self) -> str:
+        detail = ", ".join(self.signals) or "trivial change"
+        return f"complexity {self.score} ({detail})"
+
+
+@dataclass
+class _Scan:
+    lines: float = 0
+    logic_lines: int = 0
+    tests_changed: bool = False
+    branches_added: int = 0
+    branches_removed: int = 0
+    symbols: set[str] = field(default_factory=set)
+    signatures: set[str] = field(default_factory=set)
+    files: set[str] = field(default_factory=set)
+    contracts: list[str] = field(default_factory=list)
+
+
+def _new_path(raw: str) -> str:
+    """``a => b`` and ``dir/{a => b}/f`` rename forms to the new path."""
+    if "{" in raw and " => " in raw:
+        pre, rest = raw.split("{", 1)
+        mid, post = rest.split("}", 1)
+        return (pre + mid.split(" => ", 1)[1] + post).replace("//", "/")
+    if " => " in raw:
+        return raw.split(" => ", 1)[1]
+    return raw
+
+
+def _scan(repo: Path, rev: str) -> _Scan:
+    """One pass over the diff with renames detected and whitespace ignored,
+    so moved files and reformatting do not count as change."""
+    scan = _Scan()
+    numstat = git(repo, "diff", "--numstat", "-M", "-w", rev).stdout
+    for row in numstat.splitlines():
+        added, deleted, raw = row.split("\t", 2)
+        path = _new_path(raw)
+        scan.files.add(path)
+        if is_light(path) or added == "-":
+            continue
+        if added == "0" and not (repo / path).exists():
+            continue
+        count = int(added) + int(deleted)
+        if is_test(path):
+            scan.tests_changed = True
+            scan.lines += count / 2
+        else:
+            scan.lines += count
+            scan.logic_lines += count
+        if is_contract(path):
+            scan.contracts.append(path)
+    patch = git(repo, "diff", "-U0", "-M", "-w", rev, check=False).stdout
+    path, code, header = "", False, False
+    for line in patch.splitlines():
+        if line.startswith("diff --git"):
+            header, code = True, False
+            continue
+        if header and line.startswith("+++ "):
+            path = line[4:].removeprefix("b/")
+            code = not (is_light(path) or is_test(path) or path == "/dev/null")
+            continue
+        if line.startswith("@@"):
+            header = False
+        if header or not code:
+            continue
+        if line.startswith("@@"):
+            name = def_name(line.split("@@", 2)[-1])
+            if name:
+                scan.symbols.add(name)
+            continue
+        sign, text = line[:1], line[1:]
+        if sign not in "+-" or not text.strip():
+            continue
+        name = def_name(text)
+        if name:
+            scan.symbols.add(name)
+            if sign == "-":
+                scan.signatures.add(name)
+        hits = len(BRANCH_PATTERN.findall(text))
+        if sign == "+":
+            scan.branches_added += hits
+        else:
+            scan.branches_removed += hits
+    untracked = git(repo, "ls-files", "--others", "--exclude-standard").stdout
+    for path in untracked.splitlines():
+        scan.files.add(path)
+        if is_light(path):
+            continue
+        try:
+            text = (repo / path).read_text(errors="replace")
+        except OSError:
+            continue
+        rows = text.splitlines()
+        if is_test(path):
+            scan.tests_changed = True
+            scan.lines += len(rows) / 2
+            continue
+        scan.lines += len(rows)
+        scan.logic_lines += len(rows)
+        if is_contract(path):
+            scan.contracts.append(path)
+        for row in rows:
+            scan.branches_added += len(BRANCH_PATTERN.findall(row))
+            name = def_name(row)
+            if name:
+                scan.symbols.add(name)
+    return scan
+
+
+def _referencing_files(
+    repo: Path, names: list[str], exclude: set[str]
+) -> set[str]:
+    """Tracked code files outside ``exclude`` that mention any of
+    ``names`` as a whole word."""
+    if not names:
+        return set()
+    args = ["grep", "-l", "-w", "-F"]
+    for name in names:
+        args += ["-e", name]
+    out = git(repo, *args, check=False).stdout
+    return {f for f in out.splitlines() if f not in exclude and not is_light(f)}
+
+
+def _keep_symbol(name: str) -> bool:
+    return len(name) >= 4 and name.lower() not in COMMON_SYMBOLS
+
+
+def past_high_files(history_root: Path | None, skip: Path | None) -> set[str]:
+    """Files with a ``high`` finding in an earlier review of any branch,
+    read from ``merged.json`` under ``history_root`` (the
+    ``review-ensemble`` runs directory). ``skip`` is this branch's runs,
+    whose findings the delta rechecks anyway."""
+    found: set[str] = set()
+    if not history_root or not history_root.is_dir():
+        return found
+    for merged in history_root.glob("*/*/merged.json"):
+        if skip and merged.parent.parent == skip:
+            continue
+        try:
+            rows = json.loads(merged.read_text()).get("rows", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and row.get("severity") == "high":
+                if isinstance(row.get("file"), str):
+                    found.add(row["file"])
+    return found
+
+
+def complexity(
+    repo: Path,
+    rev: str,
+    *,
+    risky: int = 0,
+    history: set[str] | None = None,
+) -> Complexity:
+    """Score the change from ``rev`` to the working tree.
+
+    Points per signal:
+
+    - changed lines (renames and whitespace excluded, tests at half):
+      1 per 50, at most 6
+    - decision points added (if, for, while, case, catch, &&, ...):
+      1 per 2, at most 8
+    - files outside the diff that reference a changed symbol:
+      3+ gives 2, 10+ gives 4, 25+ gives 7
+    - a changed or removed definition that other files call: 3 each,
+      at most 6
+    - a contract file (schema, API, package manifest, ``__init__``): 3
+    - 3+ risky hits (locks, transactions, migrations, caches, retries): 3
+    - 20+ logic lines and no test file changed: 2
+    - a file with a ``high`` finding in an earlier review: 2 each, at
+      most 4
+    """
+    scan = _scan(repo, rev)
+    result = Complexity()
+
+    def add(points: int, signal: str) -> None:
+        if points > 0:
+            result.score += points
+            result.signals.append(signal)
+
+    lines = int(scan.lines)
+    add(min(MAX_SIZE_POINTS, lines // LINES_PER_POINT), f"{lines} lines")
+    branches = max(
+        scan.branches_added - scan.branches_removed, scan.branches_added // 3
+    )
+    add(
+        min(MAX_BRANCH_POINTS, branches // 2),
+        f"{branches} decision points added",
+    )
+    symbols = sorted(n for n in scan.symbols if _keep_symbol(n))[:MAX_SYMBOLS]
+    callers = _referencing_files(repo, symbols, scan.files)
+    fan_in = next((p for n, p in FAN_IN_POINTS if len(callers) >= n), 0)
+    add(fan_in, f"{len(callers)} files reference the changed code")
+    changed_sigs = [
+        n
+        for n in sorted(scan.signatures)
+        if _keep_symbol(n) and _referencing_files(repo, [n], scan.files)
+    ]
+    add(
+        min(MAX_SIGNATURE_POINTS, SIGNATURE_POINTS * len(changed_sigs)),
+        f"signature changed: {summarize(changed_sigs)}" if changed_sigs else "",
+    )
+    if scan.contracts:
+        add(CONTRACT_POINTS, f"contract file {summarize(scan.contracts)}")
+    if risky >= RISKY_HITS:
+        add(RISKY_POINTS, RISKY_NOTE)
+    if scan.logic_lines >= UNTESTED_MIN_LINES and not scan.tests_changed:
+        add(UNTESTED_POINTS, "no test file changed")
+    hot = sorted(f for f in scan.files if history and f in history)
+    add(
+        min(MAX_HISTORY_POINTS, HISTORY_POINTS * len(hot)),
+        f"earlier high findings in {summarize(hot)}" if hot else "",
+    )
+    return result
 
 
 def diff_stats(repo: Path, rev: str) -> tuple[list[str], int]:
@@ -172,14 +493,12 @@ def summarize(paths: list[str]) -> str:
     return f"{paths[0]}{more}"
 
 
-def tier_for(lines: int, sensitive: bool) -> str:
-    if sensitive:
-        return "mid" if lines <= MID_MAX_LINES else "high"
-    if lines < LITE_MAX_LINES:
-        return "lite"
-    if lines <= MID_MAX_LINES:
+def tier_for(score: int, sensitive: bool) -> str:
+    if score > MID_MAX_SCORE:
+        return "high"
+    if sensitive or score > LITE_MAX_SCORE:
         return "mid"
-    return "high"
+    return "lite"
 
 
 def choose_mode(
@@ -188,16 +507,19 @@ def choose_mode(
     prev_sha: str | None,
     relation: str | None,
     full_files: list[str],
-    full_lines: int,
+    full: Complexity,
     delta_files: list[str],
-    delta_lines: int = 0,
+    delta: Complexity | None = None,
     full_risky: int = 0,
     delta_risky: int = 0,
 ) -> tuple[str, str, str]:
     """Return ``(mode, seats, reason)``. ``relation`` is None without a
-    previous run. ``*_risky`` counts changed lines and paths about locks,
-    threads, transactions, migrations, caching, or retries: a small diff
-    with that many hits gets ``mid`` seats instead of one ``lite`` seat."""
+    previous run. ``full`` and ``delta`` are the complexity scores of the
+    whole branch and of the changes since the previous review. ``*_risky``
+    counts changed lines and paths about locks, threads, transactions,
+    migrations, caching, or retries: a lite diff with that many hits gets
+    ``mid`` seats instead of one ``lite`` seat."""
+    delta = delta or Complexity()
     short = (prev_sha or "")[:7]
     full_sensitive = [f for f in full_files if is_sensitive(f)]
     if override in TIERS:
@@ -222,24 +544,24 @@ def choose_mode(
         reason = f"second round, changes since the review at {short}"
         if sens:
             return "delta", "mid", f"{reason}; touches {summarize(sens)}"
-        if delta_lines > MID_MAX_LINES:
-            return "delta", "mid", f"{reason}; {delta_lines} changed lines"
+        if delta.score > LITE_MAX_SCORE:
+            return "delta", "mid", f"{reason}; {delta.reason()}"
         if delta_risky >= RISKY_HITS:
             return "delta", "mid", f"{reason}; {RISKY_NOTE}"
         return "delta", "lite", reason
 
-    tier = tier_for(full_lines, bool(full_sensitive))
+    tier = tier_for(full.score, bool(full_sensitive))
     if full_sensitive:
-        reason = f"touches {summarize(full_sensitive)}, {full_lines} lines"
+        reason = f"touches {summarize(full_sensitive)}, {full.reason()}"
     elif relation == "diverged":
         reason = (
             f"branch was rewritten since the review at {short}, "
-            f"{full_lines} changed lines"
+            f"{full.reason()}"
         )
     else:
-        reason = f"{full_lines} changed lines"
+        reason = full.reason()
     if tier == "lite" and full_risky >= RISKY_HITS:
-        tier, reason = "mid", f"{reason}; {RISKY_NOTE}"
+        tier, reason = "mid", f"{reason}; lifted to mid: {RISKY_NOTE}"
     return tier, tier, note + reason
 
 
@@ -288,21 +610,26 @@ def select(
     prev = find_previous_run(runs_dir) if use_runs else None
     prev_sha = (prev / "head_sha").read_text().strip() if prev else None
     relation = prev_relation(repo, prev_sha) if prev_sha else None
+    history_root = runs_dir.parent
+    history = past_high_files(history_root, runs_dir)
     delta_files: list[str] = []
     delta_lines = 0
     delta_risky = 0
+    delta = Complexity()
     if relation in ("ancestor", "diverged"):
         delta_files, delta_lines = diff_stats(repo, prev_sha)
         delta_risky = risky_hits(repo, prev_sha, delta_files)
+        delta = complexity(repo, prev_sha, risky=delta_risky, history=history)
     full_risky = risky_hits(repo, rev, full_files)
+    full = complexity(repo, rev, risky=full_risky, history=history)
     mode, seats, reason = choose_mode(
         override,
         prev_sha=prev_sha,
         relation=relation,
         full_files=full_files,
-        full_lines=full_lines,
+        full=full,
         delta_files=delta_files,
-        delta_lines=delta_lines,
+        delta=delta,
         full_risky=full_risky,
         delta_risky=delta_risky,
     )
@@ -318,6 +645,7 @@ def select(
     return {
         "MODE": mode,
         "SEATS": seats,
+        "SCORE": str(delta.score if mode == "delta" else full.score),
         "MODE_REASON": reason,
         "OPUS_EFFORT": effort,
         "OPUS_REASON": effort_reason,
