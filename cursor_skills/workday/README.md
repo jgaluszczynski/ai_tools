@@ -256,6 +256,13 @@ and can duplicate on uncertain sends. `alerts clear` drops unsent alerts;
 `alerts untrack ID` stops scanning separately. A final complete terminal
 scan retires tracking. For a reopened PR explicitly `alerts track ID`.
 
+If scans succeed but `alerts health` reports `ntfy unavailable`, check the
+installed Python's CA configuration. On macOS, the CLI and poller use
+`/etc/ssl/cert.pem` when Python has no loaded CA roots or default CA
+directory and neither `SSL_CERT_FILE` nor `SSL_CERT_DIR` is set. Certificate
+and hostname verification stay enabled. Fix broken overrides in the affected
+environment; pending feedback retries automatically.
+
 For optional polling every 300 seconds while awake, copy the
 [LaunchAgent example](local.workday.poll.plist.example) and edit **before**
 loading. `ProgramArguments` are the verified absolute Python ≥3.11, `-B`,

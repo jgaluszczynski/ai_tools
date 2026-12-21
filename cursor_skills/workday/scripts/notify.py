@@ -4,6 +4,7 @@ import fcntl
 import http.client
 import os
 import secrets
+import ssl
 import sys
 import time
 from contextlib import contextmanager
@@ -180,8 +181,24 @@ def _retry_after(value):
         return 0
 
 
+def _tls_context():
+    context = ssl.create_default_context()
+    # OpenSSL loads CA directories lazily, so an empty store alone isn't enough.
+    if (
+        sys.platform == "darwin"
+        and "SSL_CERT_FILE" not in os.environ
+        and "SSL_CERT_DIR" not in os.environ
+        and not context.cert_store_stats()["x509_ca"]
+        and not ssl.get_default_verify_paths().capath
+    ):
+        context.load_verify_locations(cafile="/etc/ssl/cert.pem")
+    return context
+
+
 def _post(topic):
-    connection = http.client.HTTPSConnection("ntfy.sh", timeout=15)
+    connection = http.client.HTTPSConnection(
+        "ntfy.sh", timeout=15, context=_tls_context()
+    )
     try:
         connection.request("POST", "/" + topic, b"Review feedback arrived")
         response = connection.getresponse()
