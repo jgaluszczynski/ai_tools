@@ -1,7 +1,9 @@
 import argparse
 import sqlite3
+import ssl
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import github
 import notify
@@ -85,8 +87,11 @@ def network(monkeypatch):
         return [pr] if pages else pr
 
     class Connection:
-        def __init__(self, host, timeout):
+        def __init__(self, host, timeout, *, context):
             assert host == "ntfy.sh" and timeout > 0
+            assert context.check_hostname
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            env.context = context
 
         def request(self, method, path, body):
             assert method == "POST" and body == b"Review feedback arrived"
@@ -106,6 +111,70 @@ def network(monkeypatch):
     monkeypatch.setattr(notify.http.client, "HTTPSConnection", Connection)
     monkeypatch.setattr(notify.time, "time", lambda: env.clock)
     return env
+
+
+@pytest.fixture
+def empty_macos_trust(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for key in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    monkeypatch.setattr(context, "load_verify_locations", Mock())
+    monkeypatch.setattr(ssl, "create_default_context", lambda: context)
+    monkeypatch.setattr(
+        ssl, "get_default_verify_paths", lambda: SimpleNamespace(capath=None)
+    )
+    return context
+
+
+@pytest.mark.parametrize(
+    "platform, roots, capath, override, fallback",
+    [
+        ("darwin", 0, None, None, True),
+        ("darwin", 1, None, None, False),
+        ("darwin", 0, "/lazy", None, False),
+        ("darwin", 0, None, "SSL_CERT_FILE", False),
+        ("darwin", 0, None, "SSL_CERT_DIR", False),
+        ("linux", 0, None, None, False),
+    ],
+)
+def test_system_ca_fallback(
+    monkeypatch,
+    network,
+    empty_macos_trust,
+    platform,
+    roots,
+    capath,
+    override,
+    fallback,
+):
+    context = empty_macos_trust
+    monkeypatch.setattr(sys, "platform", platform)
+    if override:
+        monkeypatch.setenv(override, "/custom")
+    monkeypatch.setattr(context, "cert_store_stats", lambda: {"x509_ca": roots})
+    monkeypatch.setattr(
+        ssl, "get_default_verify_paths", lambda: SimpleNamespace(capath=capath)
+    )
+    notify._post("private-topic")
+    assert network.context is context
+    if fallback:
+        context.load_verify_locations.assert_called_once_with(
+            cafile="/etc/ssl/cert.pem"
+        )
+    else:
+        context.load_verify_locations.assert_not_called()
+
+
+def test_tls_failure_keeps_feedback_pending(db, network, empty_macos_trust):
+    empty_macos_trust.load_verify_locations.side_effect = ssl.SSLError(
+        "private-topic"
+    )
+    notify.poll(db)
+    network.comments = [event(1)]
+    health = notify.poll(db)
+    assert "pending=2" in health and "ntfy unavailable" in health
+    assert "private-topic" not in health and not network.posts
 
 
 def event(key, **fields):
