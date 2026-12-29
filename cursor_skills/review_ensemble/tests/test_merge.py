@@ -130,6 +130,39 @@ def test_single_low_drops_even_with_keep(tmp_path):
     assert out["result"]["coverage"]["single_low"] == 1
 
 
+def test_stated_assumption_is_flagged_not_an_issue(tmp_path):
+    stated = "We assume venue ids are unique."
+    run = write_run(
+        tmp_path,
+        [candidate(1, "high"), candidate(2, "low", assumption=stated)],
+        {1: agree("bugbot", severity="high"), 2: agree("lead")},
+        [verdict(1, assumption=stated), verdict(2, assumption=stated)],
+    )
+    out = merge.run(run)
+    result = out["result"]
+    assert rows(out) == []
+    assert [r["label"] for r in result["flagged"]] == ["A1", "A2"]
+    assert result["verdict"]["status"] == "ready"
+    assert "Assumptions to confirm: A1, A2." in out["summary"]
+    assert "### Assumptions to confirm" in out["summary"]
+    assert stated in out["summary"]
+    assert result["pick_list"] == "Nothing to fix."
+
+
+def test_validator_null_assumption_keeps_the_issue(tmp_path):
+    run = write_run(
+        tmp_path,
+        [candidate(1, "high", assumption="Stated, but the code differs.")],
+        {1: agree("lead", severity="high")},
+        [verdict(1, assumption=None)],
+    )
+    out = merge.run(run)
+    assert [r["id"] for r in rows(out)] == [1]
+    assert out["result"]["flagged"] == []
+    assert out["result"]["verdict"]["status"] == "not ready"
+    assert "Assumptions to confirm" not in out["summary"]
+
+
 def test_unchecked_budget_drops_single_keeps_multi(tmp_path):
     run = write_run(
         tmp_path,

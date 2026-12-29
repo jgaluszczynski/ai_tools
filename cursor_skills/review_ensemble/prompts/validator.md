@@ -13,7 +13,7 @@ inclusive id range such as `1-12`; judge only those ids). Read from
 
 | File | Contents |
 | --- | --- |
-| `candidates.json` | JSON array; each has id, severity, category, file, lines, issue, evidence, fix |
+| `candidates.json` | JSON array; each has id, severity, category, file, lines, issue, evidence, fix, assumption |
 | `mode` | `full`, `lite`, or `delta` |
 | `base_sha`, `head_sha`, `diff_mode` | The SHAs and whether the working tree counts (`branch`) or is the whole change (`uncommitted`) |
 | `intent.md` | PR title and body, or branch name plus the user's description; optionally the impl-plan file for this PR under `# Plan for this PR` |
@@ -46,6 +46,7 @@ candidate id:
     "duplicate_of": 3 | null,
     "severity": "high" | "medium" | "low",
     "corrected_issue": "the issue text with only the disproved statements corrected" | null,
+    "assumption": "the exact sentence in intent.md the candidate depends on" | null,
     "verdict": "keep" | "drop",
     "reason": "one sentence naming the first failing criterion, or why it holds"
   }
@@ -83,9 +84,21 @@ Criteria:
   the code disproves the defect itself, or what the fix rests on, the
   verdict is drop. Leave it null when nothing is disproved, even if you
   would phrase the issue differently.
+- assumption: read `intent.md` and decide this for every candidate, also
+  when the candidate's own `assumption` is null (some reviewers never saw
+  the description). Quote the sentence of the PR title or body when the
+  candidate is a problem only because that stated assumption, decision, or
+  known limitation may be wrong or was a deliberate choice. Null when the
+  description does not say it, when the code contradicts the statement, or
+  when the defect exists even if the statement is true. A quoted candidate
+  is shown to the author as a flag to confirm, not as an issue, so never
+  quote a sentence that only touches the same topic.
 
 verdict is "keep" only when true_at_head, verifiable, actionable_specific,
-and author_would_fix are all true and generic and excluded are false.
+and author_would_fix are all true and generic and excluded are false. When
+assumption is not null, actionable_specific and author_would_fix do not
+count: the author already made the choice, and the flag only asks them to
+confirm it.
 
 In `delta` mode, unless `IDS` is set and does not start at 1, also write
 `RUN_DIR/previous_verdicts.json`: a JSON array with one object per item in

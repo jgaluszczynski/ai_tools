@@ -269,6 +269,10 @@ def merge(
         severity = cand["severity"]
         finding = str(cand["issue"]).strip()
         corrected = False
+        # The validator's answer wins, including an explicit null.
+        assumption = cand.get("assumption")
+        if verdict is not None and not is_unchecked(verdict):
+            assumption = verdict.get("assumption", assumption)
 
         if is_unchecked(verdict):
             if not multi:
@@ -276,7 +280,7 @@ def merge(
                 continue
         else:
             assert verdict is not None
-            if not multi and severity == "low":
+            if not multi and severity == "low" and not assumption:
                 counts["single_low"] += 1
                 continue
             corrected_issue = verdict.get("corrected_issue")
@@ -306,14 +310,19 @@ def merge(
                 "fix": str(cand["fix"]),
                 "fix_source": str(cand.get("fix_source") or "reviewer"),
                 "evidence": str(cand.get("evidence") or ""),
+                "assumption": str(assumption or "").strip(),
             }
         )
 
     rows.sort(key=sort_key)
-    kept = rows[:MAX_ROWS]
-    deferred = rows[MAX_ROWS:]
+    flagged = [r for r in rows if r["assumption"]]
+    issues = [r for r in rows if not r["assumption"]]
+    kept = issues[:MAX_ROWS]
+    deferred = issues[MAX_ROWS:]
     for number, row in enumerate(kept, start=1):
         row["n"] = number
+    for number, row in enumerate(flagged, start=1):
+        row["label"] = f"A{number}"
 
     counts["omitted"] = (
         counts["duplicates"]
@@ -326,9 +335,13 @@ def merge(
     result = {
         "rows": kept,
         "deferred": deferred,
+        "flagged": flagged,
         "verdict": build_verdict(kept, previous),
         "coverage": counts,
     }
+    if flagged:
+        labels = ", ".join(r["label"] for r in flagged)
+        result["verdict"]["sentence"] += f" Assumptions to confirm: {labels}."
     if previous is not None:
         result["previous"] = previous
     result["pick_list"] = build_pick_list(kept, previous)
@@ -432,6 +445,22 @@ def render_deferred(deferred: list[dict[str, Any]]) -> str:
     return "Deferred: " + "; ".join(items)
 
 
+def render_flagged(flagged: list[dict[str, Any]]) -> str:
+    lines = [
+        "Stated in the PR description, so flagged and not counted as issues.",
+        "",
+        "| # | Location | Stated in the PR | If it does not hold | Raised by |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in flagged:
+        lines.append(
+            f"| {row['label']} | `{row['file']}:{row['lines']}` "
+            f"| {cell(row['assumption'])} | {cell(row['finding'])} "
+            f"| {', '.join(row['agreed_by'])} |"
+        )
+    return "\n".join(lines)
+
+
 def coverage_lines(counts: dict[str, int]) -> list[str]:
     return [
         (
@@ -468,6 +497,9 @@ def render_summary(result: dict[str, Any]) -> str:
         parts.append("No findings.")
     if result["deferred"]:
         parts.extend(["", render_deferred(result["deferred"])])
+    if result["flagged"]:
+        parts.extend(["", "### Assumptions to confirm", ""])
+        parts.append(render_flagged(result["flagged"]))
     parts.extend(["", *coverage_lines(result["coverage"])])
     return "\n".join(parts) + "\n"
 

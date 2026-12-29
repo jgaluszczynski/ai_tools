@@ -24,6 +24,12 @@ ln -sfn "$(pwd)" ~/.cursor/skills/review-ensemble
 Invoke it explicitly with `/review-ensemble`. The skill has
 `disable-model-invocation: true`, so the agent loads it only when named.
 
+Add a PR link to review against that PR's description; the run stops if
+that PR is not what is checked out. Without a link, the skill
+uses the PR of the current branch. A finding that depends on an assumption
+the description states is listed under "Assumptions to confirm" and does
+not count as an issue.
+
 Add `plan=<path>` to review against an [impl-plan](../impl_plan/README.md)
 file for this PR (a per-PR file, or the whole plan when it was not split).
 Without it, the skill uses the first `Plan: <path>` line in the PR body,
@@ -75,7 +81,8 @@ seats in `SEATS`, so a missing reviewer stays visible even after a swap.
 ## Repo rules, skills, and exclusions
 
 Every reviewer reads the repo rule files in full and an index of every
-`SKILL.md` in the repository, and checks the change against the ones that
+`SKILL.md` in the repository (including `.cursor/skills/` when git ignores
+it), and checks the change against the ones that
 apply (findings with category `compliance`), so no separate compliance
 pass is needed.
 

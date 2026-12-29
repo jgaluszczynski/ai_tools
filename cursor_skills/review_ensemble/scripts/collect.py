@@ -114,7 +114,10 @@ def skill_files(repo: Path) -> list[str]:
         text=True,
         check=True,
     ).stdout
-    return sorted(set(out.splitlines()))
+    # Most repos gitignore .cursor/, so read project skills from disk too.
+    local = repo.glob(".cursor/skills/*/SKILL.md")
+    found = {p.relative_to(repo).as_posix() for p in local}
+    return sorted(found.union(out.splitlines()))
 
 
 def build_instructions(repo: Path) -> str:
@@ -246,6 +249,7 @@ def cmd_findings(run_dir: Path) -> str:
                     "issue",
                     "evidence",
                     "fix",
+                    "assumption",
                 )
             }
             candidates.append(

@@ -30,8 +30,9 @@ Write `RUN_DIR/report.md` with exactly these sections, in this order.
 ## Verdict, Findings
 
 Paste `summary.md` verbatim (it holds `### Verdict`, `### Previous
-findings` in delta mode, `### Findings`, and the `Deferred:` line when
-there is one).
+findings` in delta mode, `### Findings`, the `Deferred:` line, and
+`### Assumptions to confirm` when there are any). The `A<n>` rows in that
+last table are flags, not issues: write no fix block for them.
 
 ### Fixes
 

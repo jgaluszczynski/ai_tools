@@ -136,7 +136,8 @@ validator read, in every mode:
 - `instructions.md`: every repo rule file in full
   (`.github/copilot-instructions.md`, `.github/instructions/`, `AGENTS.md`,
   `CLAUDE.md`, `.cursor/rules/`, `.cursor/BUGBOT.md`), then an index of
-  every `SKILL.md` in the repository with its name and description. The
+  every `SKILL.md` in the repository with its name and description,
+  including `.cursor/skills/` when git ignores it. The
   reviewer prompt makes checking the change against the applicable rules
   and the relevant skills part of the review, with category `compliance`,
   so no separate compliance pass is needed.
@@ -236,6 +237,12 @@ and prints `summary.md` and the pick list. The rules:
 - When the validator's severity differs from the reviewers', use the
   validator's and append `(reviewers: <severity>)` to the Finding.
 - When `corrected_issue` is not null, use it as the Finding.
+- A kept row that depends on an assumption the PR title or body states
+  (`assumption` is not null; the validator's answer wins) goes to the
+  `### Assumptions to confirm` table as `A1`, `A2`, ... instead of the
+  Findings table, even when a single reviewer raised it at `low`. The
+  Verdict sentence names these rows, but they never change the verdict
+  status or enter the pick list.
 - Order: `high` correctness, security, and reliability first, then other
   `high`, then `medium`, then `low`; ties by agreement count, then id.
 - At most 10 rows; the rest go on one `Deferred:` line.
@@ -285,7 +292,9 @@ chat only orchestrates.
    it empty. When it is empty, the block takes the first `Plan: <path>`
    line in the PR body, which impl-plan writes into each PR description.
    The plan's content joins `intent.md`, so reviewers check the code
-   against what that PR was supposed to do.
+   against what that PR was supposed to do. Set `PR` to the PR link or
+   number when the invocation contains one, else leave it empty (the block
+   then looks up the PR of the current branch).
 
    ```bash
    SKILL_DIR=~/.cursor/skills/review-ensemble
@@ -293,14 +302,29 @@ chat only orchestrates.
    DIFF_MODE=branch
    OVERRIDE=
    PLAN=
+   PR=
    DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
    BRANCH=$(git branch --show-current); BRANCH=${BRANCH:-detached-$(git rev-parse --short HEAD)}
    RUNS_DIR="$(cd "$(git rev-parse --git-common-dir)" && pwd)/review-ensemble/$(printf %s "$BRANCH" | tr '/' '_')"
    BASE=$(git merge-base HEAD "$DEFAULT_BRANCH")
    MODE=
-   eval "$(python3 "$SKILL_DIR/scripts/select_mode.py" --runs-dir "$RUNS_DIR" \
-     --base "$BASE" --diff-mode "$DIFF_MODE" ${OVERRIDE:+--override "$OVERRIDE"})"
-   echo "Mode: ${MODE:-unknown} ($MODE_REASON)"
+   PR_ERROR=
+   if [ -n "$PR" ]; then
+     PR_HEAD=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+     PR_BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName)
+     # A branch stacked on the PR also contains its head, so check the name.
+     if [ -z "$PR_HEAD" ]; then PR_ERROR="cannot read $PR"
+     elif [ "$PR_HEAD" != "$(git rev-parse HEAD)" ] && ! { [ "$PR_BRANCH" = "$BRANCH" ] \
+       && git merge-base --is-ancestor "$PR_HEAD" HEAD 2>/dev/null; }; then
+       PR_ERROR="$BRANCH is not an up-to-date checkout of $PR (branch $PR_BRANCH at $PR_HEAD)"
+     fi
+   fi
+   if [ -n "$PR_ERROR" ]; then echo "pr_error: $PR_ERROR"
+   else
+     eval "$(python3 "$SKILL_DIR/scripts/select_mode.py" --runs-dir "$RUNS_DIR" \
+       --base "$BASE" --diff-mode "$DIFF_MODE" ${OVERRIDE:+--override "$OVERRIDE"})"
+     echo "Mode: ${MODE:-unknown} ($MODE_REASON)"
+   fi
    if [ -n "$MODE" ] && [ "$MODE" != none ]; then
      [ "$MODE" = delta ] && BASE=$PREV_SHA
      RUN_DIR="$RUNS_DIR/$(date +%Y%m%d-%H%M%S)" && mkdir -p "$RUN_DIR"
@@ -309,10 +333,13 @@ chat only orchestrates.
      echo "$BASE" > "$RUN_DIR/base_sha"
      git rev-parse HEAD > "$RUN_DIR/head_sha"
      echo "$DIFF_MODE" > "$RUN_DIR/diff_mode"
-     gh pr view --json title,body,url \
+     gh pr view ${PR:+"$PR"} --json title,body,url \
        --jq '"# " + .title + "\n\n" + .url + "\n\n" + (.body // "")' \
        > "$RUN_DIR/intent.md" 2>/dev/null \
        || git branch --show-current > "$RUN_DIR/intent.md"
+     if grep -q '^# ' "$RUN_DIR/intent.md"; then
+       echo "Intent: PR description of $(sed -n 3p "$RUN_DIR/intent.md")"
+     else echo "Intent: no PR description, branch name only"; fi
      PLAN_SOURCE=invocation
      if [ -z "$PLAN" ]; then
        PLAN_SOURCE="PR body"
@@ -341,7 +368,10 @@ chat only orchestrates.
    fi
    ```
 
-   Print the `Mode:` line to the user with the override hint (see Modes).
+   Print the `Mode:` line to the user with the override hint (see Modes)
+   and the `Intent:` line. On `pr_error`, stop and tell the user: a review
+   without the description they linked, or of a different checkout, is not
+   what they asked for. Do not check out the PR unless they ask.
    If `MODE` is `none`, stop there. If it is `unknown` (`select_mode.py`
    printed `select_error`, usually because `refs/remotes/origin/HEAD` is
    unset and `origin/main` does not exist), ask the user for the base
@@ -504,11 +534,12 @@ chat only orchestrates.
 
 Print exactly this and nothing more:
 
-1. The `Mode:` line from step 1, and its `Plan:` line when there was one.
+1. The `Mode:` and `Intent:` lines from step 1, and the `Plan:` line when
+   there was one.
 2. The `Commit:` and `Review completed:` lines from the stamp in step 9.
 3. The `summary.md` content from step 7 (Verdict, Previous findings in
-   `delta` mode, Findings table, `Deferred:` line when present, the two
-   Coverage count lines).
+   `delta` mode, Findings table, `Deferred:` line and Assumptions to
+   confirm table when present, the two Coverage count lines).
 4. One line naming any reviewer of the mode that was skipped or failed, or
    `All <N> reviewers for <mode> mode reported.`
 5. `Report: <RUN_DIR>/report.md`, plus `(did not open in <cursor|textedit>)`
