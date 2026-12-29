@@ -56,6 +56,13 @@ Context protocol:
 - Treat the intent as a claim to check: code that does not deliver what
   the intent promises is a finding. Code the intent does not mention is
   worth a `low` finding only if it changes behavior.
+- Before reading the code, list the assumptions, decisions, and known
+  limitations the PR title or body states. When a finding is a problem
+  only because one of them may be wrong or was a deliberate choice, still
+  report it, and set `assumption` to the exact sentence from `intent.md`.
+  It reaches the author as a flag to confirm, not as an issue. When the
+  code contradicts the statement, or fails even if it is true, that is a
+  normal finding: leave `assumption` null.
 - When `intent.md` has a `# Plan for this PR` section, its Intent, Scope,
   and each task's Acceptance criteria are the claim: an acceptance
   criterion the code does not meet is a `medium` `correctness` finding
@@ -123,7 +130,8 @@ At most 20 findings, highest severity first:
       "lines": "40-58",
       "issue": "one or two sentences on what is wrong and when it occurs",
       "evidence": "the specific lines or behavior in the diff that prove it",
-      "fix": "the concrete change that resolves it"
+      "fix": "the concrete change that resolves it",
+      "assumption": "the exact sentence in intent.md this finding depends on" | null
     }
   ],
   "checked": "one sentence naming the files, callers, tests, rules, and skills you read",

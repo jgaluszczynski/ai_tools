@@ -108,7 +108,7 @@ Project flow only. Run once from `~/.cursor/skills/coding-model-preflight`:
 
 ```bash
 python3 scripts/preflight.py select --json --compare \
-  gpt-6.3-astra-medium claude-sonnet-5-5-high gpt-6.2-sol-high gemini-4-neon-medium
+  gpt-6.3-astra-medium claude-sonnet-5-6-high gpt-6.2-sol-high gemini-4-neon-medium
 ```
 
 1. The planning base for chat and Phase 3 is `gpt-6.3-astra-medium`.
@@ -196,7 +196,7 @@ what is ambiguous).
 
 | Short name | Base slug |
 | --- | --- |
-| `sonnet` | `claude-sonnet-5-5-high` |
+| `sonnet` | `claude-sonnet-5-6-high` |
 | `sol` | `gpt-6.2-sol-high` |
 | `neon` | `gemini-4-neon-medium` |
 

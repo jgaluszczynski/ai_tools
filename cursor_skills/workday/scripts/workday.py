@@ -17,6 +17,7 @@ import memos
 import notify
 import plans
 import repo
+import review_stats
 import store
 
 ERRORS = (
@@ -807,6 +808,7 @@ def parser():
     )
     memos.add_commands(commands)
     notify.add_commands(commands)
+    review_stats.add_commands(commands)
     return cli
 
 
@@ -823,6 +825,8 @@ def main(argv=None):
         "due",
     )
     try:
+        if args.command == "review-stats":  # Needs no profile database.
+            return review_stats.report(args) or 0
         with closing(store.connect(readonly=readonly)) as db:
             if not readonly:
                 with store.write(db):

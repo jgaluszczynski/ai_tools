@@ -81,6 +81,18 @@ def test_context_writes_rules_skills_and_ignore(tmp_path, monkeypatch):
     assert reply == "context: 2 rule files, 1 skills, exclusions loaded"
 
 
+def test_gitignored_project_skills_are_listed_once(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name in ("ignored", "tracked"):
+        (tmp_path / ".cursor/skills" / name).mkdir(parents=True)
+        (tmp_path / ".cursor/skills" / name / "SKILL.md").write_text("# S\n")
+    (tmp_path / ".gitignore").write_text(".cursor/skills/ignored/\n")
+    assert collect.skill_files(tmp_path) == [
+        ".cursor/skills/ignored/SKILL.md",
+        ".cursor/skills/tracked/SKILL.md",
+    ]
+
+
 def test_ignore_absent(tmp_path):
     assert collect.build_ignore(tmp_path, (Path("missing.md"),)) == (
         "No standing exclusions.\n"
@@ -157,6 +169,15 @@ def test_findings_numbers_candidates_and_records_previous(tmp_path):
     assert reply == "collected: 3 candidates from lead, sol, 1 previous items"
 
 
+def test_findings_carry_the_stated_assumption(tmp_path):
+    write_findings(
+        tmp_path, "lead", [finding(assumption="Ids are unique."), finding()]
+    )
+    collect.cmd_findings(tmp_path)
+    candidates = json.loads((tmp_path / "candidates.json").read_text())
+    assert [c["assumption"] for c in candidates] == ["Ids are unique.", None]
+
+
 def test_findings_discovers_seats_in_stable_order(tmp_path):
     (tmp_path / "previous.json").write_text(
         json.dumps([{"label": "P1", "reviewer_status": {}}])
@@ -220,3 +241,34 @@ def test_findings_malformed_is_error(tmp_path, capsys, bad):
 def test_findings_without_reviewers_is_error(tmp_path):
     with pytest.raises(collect.CollectError, match="no findings"):
         collect.cmd_findings(tmp_path)
+
+
+def test_comments_keeps_posted_bodies_only(tmp_path, monkeypatch):
+    def item(n, body, **extra):
+        return {"html_url": f"u{n}", "user": {"login": "a"}, "body": body} | (
+            extra
+        )
+
+    replies = {
+        "repos/o/r/pulls/7/comments": [
+            [item(1, "bug", path="a.py", line=None, original_line=4)]
+        ],
+        "repos/o/r/pulls/7/reviews": [
+            [item(2, ""), item(3, "draft", state="PENDING")]
+        ],
+        "repos/o/r/issues/7/comments": [[item(4, "note")], [item(5, "more")]],
+    }
+
+    def fake_gh(*args):
+        if args[0] == "pr":
+            return {"url": "https://github.com/o/r/pull/7"}
+        return replies[args[-1]]
+
+    monkeypatch.setattr(collect, "gh_json", fake_gh)
+
+    reply = collect.cmd_comments(tmp_path, "7")
+
+    saved = json.loads((tmp_path / "pr_comments.json").read_text())
+    assert [c["url"] for c in saved] == ["u1", "u4", "u5"]
+    assert saved[0]["line"] == 4
+    assert reply.startswith("comments: 3 on ")

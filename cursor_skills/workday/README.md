@@ -309,6 +309,24 @@ includes overdue local calendar dates; `workday pins` lists undated pins.
 `unpin ID` and `complete ID` hide records but retain them; `forget-memo ID`
 deletes one. No push or clipboard.
 
+## Review-ensemble stats
+
+Each `/review-ensemble` run saves one record to
+`~/.local/share/review-ensemble/runs/` (or under `$XDG_DATA_HOME`), across
+all repositories: which models reported each finding and what happened to
+it, without finding text or code.
+
+```sh
+workday review-stats             # last 14 days
+workday review-stats --days 0    # all time
+```
+
+Runs are grouped as all, PR (another author) and local (your own work, no PR
+link). Your own PR reviewed with a link counts under all only. **Confirmed**
+findings survived validation and the merge rules, including ones already on
+the PR. **Rejected** ones the validator dropped, and precision is confirmed
+over the two together. Delete record files to reset.
+
 ## Recovery, update and removal
 
 - A claim never expires. Inspect the original session and `inspect ID`

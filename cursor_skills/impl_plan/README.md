@@ -57,7 +57,7 @@ override the size.
 | --- | --- | --- |
 | 0 Preflight | orchestrator | planning tiers compared, author and independent panel resolved |
 | 1 Pre-evaluation | orchestrator + `explore` subagents | draft plan: intent, context, change areas, product assumptions, risks, open questions |
-| 2 Review | Sonnet 5.5 High, GPT-6.2 Sol High, Gemini 4 Neon Medium or qualifying upgrades in parallel | findings verified and merged into strengthening proposals |
+| 2 Review | Sonnet 5.6 High, GPT-6.2 Sol High, Gemini 4 Neon Medium or qualifying upgrades in parallel | findings verified and merged into strengthening proposals |
 | 3 Strengthen | orchestrator or one delegated subagent | final plan with milestones, tasks grouped into PRs (each with its own intent), review log; split per PR when large |
 
 The user is asked whenever a decision is theirs to own (architecture,

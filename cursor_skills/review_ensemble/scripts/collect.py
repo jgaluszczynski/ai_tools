@@ -8,6 +8,9 @@ the current directory, the repository root.
 ``previous RUN_DIR PREV_RUN``: write ``previous.json``, the items a delta
 round must re-check: the previous run's rows plus its still-open items.
 
+``comments RUN_DIR PR``: write ``pr_comments.json``, the comments already
+posted on the pull request.
+
 ``findings RUN_DIR``: in lite and delta mode, where no normalizer runs,
 turn the model reviewers' ``findings.<seat>.json`` files into
 ``normalized.json`` and ``candidates.json``, and record each reviewer's
@@ -114,7 +117,10 @@ def skill_files(repo: Path) -> list[str]:
         text=True,
         check=True,
     ).stdout
-    return sorted(set(out.splitlines()))
+    # Most repos gitignore .cursor/, so read project skills from disk too.
+    local = repo.glob(".cursor/skills/*/SKILL.md")
+    found = {p.relative_to(repo).as_posix() for p in local}
+    return sorted(found.union(out.splitlines()))
 
 
 def build_instructions(repo: Path) -> str:
@@ -191,6 +197,45 @@ def cmd_previous(run_dir: Path, prev_run: Path) -> str:
     return f"previous: {len(items)} items from {prev_run.name}"
 
 
+def gh_json(*args: str) -> Any:
+    out = subprocess.run(
+        ["gh", *args], capture_output=True, text=True, check=True
+    ).stdout
+    return json.loads(out)
+
+
+def cmd_comments(run_dir: Path, pr: str) -> str:
+    url = gh_json("pr", "view", pr, "--json", "url")["url"]
+    host, owner, repo, _, number = url.split("/")[-5:]
+    base = f"repos/{owner}/{repo}"
+    comments: list[dict[str, Any]] = []
+    # Inline comments, review summaries, and conversation comments.
+    for endpoint in (
+        f"{base}/pulls/{number}/comments",
+        f"{base}/pulls/{number}/reviews",
+        f"{base}/issues/{number}/comments",
+    ):
+        pages = gh_json(
+            "api", "--hostname", host, "--paginate", "--slurp", endpoint
+        )
+        for item in (item for page in pages for item in page):
+            body = (item.get("body") or "").strip()
+            # A pending review is a draft nobody else can see.
+            if not body or item.get("state") == "PENDING":
+                continue
+            comments.append(
+                {
+                    "url": item["html_url"],
+                    "author": (item.get("user") or {}).get("login", ""),
+                    "path": item.get("path"),
+                    "line": item.get("line") or item.get("original_line"),
+                    "body": body,
+                }
+            )
+    write_json(run_dir / "pr_comments.json", comments)
+    return f"comments: {len(comments)} on {url}"
+
+
 def check_finding(seat: str, index: int, finding: Any) -> dict[str, Any]:
     where = f"findings.{seat}.json finding {index}"
     if not isinstance(finding, dict):
@@ -246,6 +291,7 @@ def cmd_findings(run_dir: Path) -> str:
                     "issue",
                     "evidence",
                     "fix",
+                    "assumption",
                 )
             }
             candidates.append(
@@ -303,6 +349,9 @@ def build_parser() -> argparse.ArgumentParser:
     previous = sub.add_parser("previous", help="Write previous.json")
     previous.add_argument("run_dir")
     previous.add_argument("prev_run")
+    comments = sub.add_parser("comments", help="Write pr_comments.json")
+    comments.add_argument("run_dir")
+    comments.add_argument("pr")
     findings = sub.add_parser("findings", help="Normalize without a model")
     findings.add_argument("run_dir")
     return parser
@@ -316,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
             out = cmd_context(run_dir, Path.cwd())
         elif args.command == "previous":
             out = cmd_previous(run_dir, Path(args.prev_run))
+        elif args.command == "comments":
+            out = cmd_comments(run_dir, args.pr)
         else:
             out = cmd_findings(run_dir)
     except (CollectError, KeyError, subprocess.CalledProcessError) as exc:

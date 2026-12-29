@@ -10,7 +10,8 @@ run cheaper modes (see below). See [SKILL.md](SKILL.md) for the panel and
 the run steps, [prompts/](prompts/) for the reviewer, normalizer,
 validator, and merger prompts, [scripts/](scripts/) for mode selection
 (`select_mode.py`), collection (`collect.py`), and the merge rules
-(`merge.py`), and [checklists/implementer.md](checklists/implementer.md)
+(`merge.py`) and run records (`record.py`), and
+[checklists/implementer.md](checklists/implementer.md)
 for the checks the implementing agent runs before asking for a review.
 
 ## Setup
@@ -23,6 +24,17 @@ ln -sfn "$(pwd)" ~/.cursor/skills/review-ensemble
 
 Invoke it explicitly with `/review-ensemble`. The skill has
 `disable-model-invocation: true`, so the agent loads it only when named.
+
+Add a PR link to review against that PR's description; the run stops if
+that PR is not what is checked out. Without a link, the skill
+uses the PR of the current branch. A finding that depends on an assumption
+the description states is listed under "Assumptions to confirm" and does
+not count as an issue.
+
+With a PR link, the run also reads the comments already on the PR. A
+finding one of them reports is counted and linked in one "Already flagged
+on the PR" line, and is left out of the table, the pick list, and
+`/review-comment`. It still counts toward the verdict.
 
 Add `plan=<path>` to review against an [impl-plan](../impl_plan/README.md)
 file for this PR (a per-PR file, or the whole plan when it was not split).
@@ -75,7 +87,8 @@ seats in `SEATS`, so a missing reviewer stays visible even after a swap.
 ## Repo rules, skills, and exclusions
 
 Every reviewer reads the repo rule files in full and an index of every
-`SKILL.md` in the repository, and checks the change against the ones that
+`SKILL.md` in the repository (including `.cursor/skills/` when git ignores
+it), and checks the change against the ones that
 apply (findings with category `compliance`), so no separate compliance
 pass is needed.
 
@@ -103,15 +116,37 @@ per issue, duplicates and single-reviewer nits dropped.
 
 ## Panel choice
 
-The lead is GPT-6.3 Astra Medium across all modes. GPT-6.2 Sol Medium
-joins for delta and full; Gemini 4 Neon High and Sonnet 5.5 High join
-for full. Sol and Neon are pinned. The lead and Anthropic seats check
+The lead is Claude Opus 5.6 Low across all modes. GPT-6.2 Sol Medium
+joins for delta and full; GPT-6.3 Astra High and Gemini 4 Neon
+Medium join for full. All but the lead are pinned. The lead checks
 [preflight](../coding_model_preflight/README.md) once per run, using
 fresh weighted **coding** comparisons. No lower score is allowed and a
 replacement must save at least 20% per benchmark task, preserve provider
 diversity and avoid duplicate efforts of a seated model. Missing or
-degraded preflight leaves bases alone. The lead can fall back to Opus
-5.5 Medium if unavailable. Coverage reports the actual model slugs.
+degraded preflight, or no row for the base, leaves it alone. The lead can
+fall back to Opus 5.5 Medium if unavailable. Coverage reports the actual
+model slugs.
+
+Scores and prices are a snapshot from **2026-12-29**:
+
+| Seat | Model | full | delta | lite | CursorBench | AA engineering | Coding score | Cost/task |
+| --- | --- | :-: | :-: | :-: | --: | --: | --: | --: |
+| `lead` | Claude Opus 5.6 Low | ✓ | ✓ | ✓ | 58.9 | 70 | 63.3 | $2.27 |
+| `sol` | GPT-6.2 Sol Medium | ✓ | ✓ | – | 50.5 | 57 | 53.1 | $0.79 |
+| `astra` | GPT-6.3 Astra High | ✓ | – | – | 62.1 | 65 | 63.3 | $4.27 |
+| `neon` | Gemini 4 Neon Medium | ✓ | – | – | 57.7 | 64 | 60.2 | $3.07 |
+| `bugbot` | Bugbot | ✓ | – | – | n/a | n/a | n/a | n/a |
+| `security` | Security Review | ✓ | – | – | n/a | n/a | n/a | n/a |
+
+Coding score is 60% CursorBench and 40% Artificial Analysis engineering
+index (via OpenRouter). Cost/task is CursorBench's benchmark figure, not
+the price of one review. The model seats add up to $10.40 in `full`, $3.06
+in `delta` and $2.27 in `lite`, without Bugbot, Security Review, the
+normalizer, validator or merger.
+
+Each run records which models reported each finding and what happened to
+it, outside the repository (`scripts/record.py`). Compare the seats with
+[`/workday` review stats](../workday/README.md#review-ensemble-stats).
 
 Bugbot and Security Review run alongside the panel because they use their
 own harnesses and prompts, which adds coverage the model panel does not

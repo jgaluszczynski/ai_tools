@@ -38,7 +38,9 @@ describe the same defect even if the wording, line range, or severity
 differ. Do not match findings that merely share a file or a topic. For each
 group keep the clearest issue, the widest lines range that covers every
 member, the most specific evidence, the highest severity among the group,
-and the fix with the most agreement. Number the resulting candidates from 1.
+and the fix with the most agreement. Keep `assumption` when any member has
+one (the validator decides whether it holds); it is null for `bugbot`,
+`security`, and `tools` rows. Number the resulting candidates from 1.
 
 Write two files and nothing else.
 
@@ -60,6 +62,7 @@ Write two files and nothing else.
       "issue": "...",
       "evidence": "...",
       "fix": "...",
+      "assumption": "..." | null,
       "fix_source": "reviewer" | "derived"
     }
   ],
