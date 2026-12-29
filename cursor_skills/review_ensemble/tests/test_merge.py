@@ -513,3 +513,90 @@ def test_pick_list_splits_by_severity_and_is_written(tmp_path, capsys):
     assert (run / "pick_list.md").read_text() == line + "\n"
     assert capsys.readouterr().out.endswith(f"\nPick list: {line}\n")
     assert "### Previous findings" not in (run / "summary.md").read_text()
+
+
+def test_issue_log_keeps_dropped_issues_and_their_reviewers(tmp_path):
+    run = write_run(
+        tmp_path,
+        [candidate(1, "high"), candidate(2), candidate(3), candidate(4, "low")],
+        {
+            1: agree("lead"),
+            2: agree("sol"),
+            3: agree("neon"),
+            4: agree("sol", severity="low"),
+        },
+        [
+            verdict(1),
+            verdict(2, duplicate_of=1),
+            verdict(3, "drop"),
+            verdict(4, severity="low"),
+        ],
+    )
+    merge.run(run)
+    log = json.loads((run / "issues.json").read_text())
+    assert [(i["id"], i["reviewers"], i["outcome"]) for i in log] == [
+        (1, ["lead", "sol"], "kept"),
+        (3, ["neon"], "validator_dropped"),
+        (4, ["sol"], "single_low"),
+    ]
+    assert "issues" not in json.loads((run / "merged.json").read_text())
+
+
+URL = "https://github.com/o/r/pull/1#discussion_r1"
+
+
+def write_comments(run):
+    (run / "pr_comments.json").write_text(json.dumps([{"url": URL}]))
+
+
+def test_finding_already_on_pr_is_counted_not_listed(tmp_path):
+    run = write_run(
+        tmp_path,
+        [candidate(1, "high"), candidate(2, "medium")],
+        {1: agree("sol", severity="high"), 2: agree("lead")},
+        [verdict(1, on_pr=URL), verdict(2)],
+    )
+    write_comments(run)
+    out = merge.run(run)
+    assert [r["id"] for r in rows(out)] == [2]
+    assert out["result"]["pick_list"] == "Fix: 1 / Skip: none"
+    assert out["result"]["verdict"]["status"] == "not ready"
+    assert (
+        "Already flagged on the PR: 1 duplicate finding(s), left out "
+        f"([high]({URL}))."
+    ) in out["summary"]
+    assert "Issue 1" not in out["summary"]
+
+
+def test_only_on_pr_findings_leaves_an_empty_table(tmp_path):
+    run = write_run(
+        tmp_path,
+        [candidate(1), candidate(2)],
+        {1: agree("lead"), 2: agree("sol")},
+        [verdict(1), verdict(2, duplicate_of=1, on_pr=URL)],
+    )
+    write_comments(run)
+    out = merge.run(run)
+    assert rows(out) == []
+    assert out["result"]["pick_list"] == "Nothing to fix."
+    assert out["result"]["verdict"]["status"] == "ready with fixes"
+    assert "No new findings." in out["summary"]
+
+
+def test_on_pr_url_must_come_from_the_fetched_comments(tmp_path):
+    run = write_run(
+        tmp_path, [candidate(1)], {1: agree("lead")}, [verdict(1, on_pr=URL)]
+    )
+    with pytest.raises(merge.MergeError, match="not in pr_comments.json"):
+        merge.run(run)
+
+
+def test_previous_item_keeps_its_pr_comment(tmp_path):
+    run = write_run(tmp_path, [], {}, [])
+    write_previous(
+        run,
+        [prev_item("P1")],
+        [{"label": "P1", "status": "partial", "on_pr": URL}],
+    )
+    write_comments(run)
+    assert merge.run(run)["result"]["previous"][0]["on_pr"] == URL

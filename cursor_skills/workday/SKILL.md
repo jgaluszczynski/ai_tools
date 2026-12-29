@@ -29,6 +29,11 @@ change. Never run polling, alert setup or rotation on a routine turn.
   input unavailable give the local command. Never scrape the clipboard.
   `/memo` for a date. “What's due?” → `due`; `pins` separately. Scope
   globally unless specified.
+- “Review stats” / “how are the reviewers doing?” → `review-stats` (last 14
+  days; `--days N`, `0` for all time). Show its tables, then say in a few
+  lines which models add unique confirmed findings, which mostly repeat
+  others and which are often rejected. Call a small sample small. Change no
+  panel unless asked.
 - Require an exact alias. For “fix review comments” reuse the explicit
   alias from this conversation only if unambiguous, otherwise ask.
   Never choose by recency. Missing registration →

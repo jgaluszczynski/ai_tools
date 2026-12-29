@@ -3,8 +3,9 @@ name: review-ensemble
 description: >-
   Run a multi-model code review in one of three modes chosen automatically
   from the diff (override with /review-ensemble full, delta, or lite):
-  full launches Sonnet 5.5, GPT-6.2 Sol Medium, a preflight-checked
-  lead, Gemini 4 Neon High, Bugbot and Security Review in parallel
+  full launches a preflight-checked lead (Opus 5.6 Low), GPT-6.2 Sol
+  Medium, GPT-6.3 Astra Extra High, Gemini 4 Neon Medium, Bugbot and
+  Security Review in parallel
   and normalizes their output with a cheap model; delta re-reviews only the
   commits since the last review with two seats and checks whether each
   previous finding was fixed; lite runs one strong seat for small diffs.
@@ -50,7 +51,7 @@ asks for that next.
 
 | Mode | When | Reviewers | Normalizer | Validator |
 | --- | --- | --- | --- | --- |
-| `full` | First large review, or sensitive paths | sonnet, sol, lead, neon, bugbot, security | yes | yes |
+| `full` | First large review, or sensitive paths | lead, sol, astra, neon, bugbot, security | yes | yes |
 | `delta` | A completed earlier run exists for this branch and its commit is an ancestor of HEAD | lead, sol | no (`collect.py`) | yes, plus a fixed / partial / not fixed status for every previous item |
 | `lite` | First review with fewer than 150 changed lines, no sensitive paths | lead | no (`collect.py`) | yes |
 
@@ -91,19 +92,19 @@ in `SEATS`, even if skipped or failed.
 | Seat | Base slug | Modes | Policy |
 | --- | --- | --- | --- |
 | `sol` | `gpt-6.2-sol-medium` | full, delta | pinned |
-| `neon` | `gemini-4-neon-high` | full | pinned |
-| `sonnet` | `claude-sonnet-5-5-high` | full | retain the Anthropic perspective |
-| `lead` | `gpt-6.3-astra-medium` | all | strongest qualifying savings over this base |
+| `astra` | `gpt-6.3-astra-xhigh` | full | pinned |
+| `neon` | `gemini-4-neon-medium` | full | pinned |
+| `lead` | `claude-opus-5-6-low` | all | strongest qualifying savings over this base |
 
 Run once, reusing the preflight cache:
 
 ```bash
 python3 ~/.cursor/skills/coding-model-preflight/scripts/preflight.py select --json \
-  --compare gpt-6.3-astra-medium claude-sonnet-5-5-high
+  --compare claude-opus-5-6-low
 ```
 
-Reserve pinned and user-selected models first. For `sonnet` (Anthropic
-only), then `lead`, try `tasks.coding.comparisons[base].upgrades` in
+Reserve pinned and user-selected models first. For `lead`, try
+`tasks.coding.comparisons[base].upgrades` in
 order. Require an available slug, no duplicate model family (same base
 at a different effort counts as a duplicate), and no loss of provider
 diversity in the mode. Reserve the other seats' bases while resolving.
@@ -189,8 +190,8 @@ against the code and writes `verdicts.json`. A model favors findings it
 produced, so the validator is a non-Anthropic model that is not seated in
 the current mode. Start at the mode's entry below and continue down the
 list. At **every** step exclude all efforts of each resolved reviewer
-model, including substitutions. For example, a seated Neon High rules
-out both Neon Low and Neon Medium.
+model, including substitutions. For example, a seated Neon Medium rules
+out both Neon Low and Neon High.
 
 1. `lite`: `gpt-6.2-sol-medium`
 2. `delta`: `gemini-4-neon-low`, then `gemini-4-neon-medium`
@@ -218,7 +219,8 @@ writes `previous_verdicts.json`.
 deterministically and costs no tokens. It reads `normalized.json`,
 `verdicts*.json`, `changed_files.txt`, and in `delta` mode
 `previous.json` and `previous_verdicts.json`; writes `merged.json`,
-`coverage.json`, `summary.md` (Verdict, Previous findings in `delta` mode,
+`coverage.json`, `issues.json` (every issue with who reported it and what
+happened to it), `summary.md` (Verdict, Previous findings in `delta` mode,
 Findings table, `Deferred:` line, Coverage counts), and `pick_list.md`;
 and prints `summary.md` and the pick list. The rules:
 
@@ -226,6 +228,10 @@ and prints `summary.md` and the pick list. The rules:
   validator marks `duplicate_of` another is folded into it: its reviewers
   join that row's `agreed_by`, and it counts as a duplicate.
 - Drop any row the validator returns `drop`, regardless of agreement.
+- A row that would be listed, but that the validator matched to an existing
+  PR comment (`on_pr`), is left out of the table, the Assumptions table, and
+  the pick list. One `Already flagged on the PR:` line counts them and links
+  the comments. They still count toward the verdict status.
 - Keep a row when two or more reviewers agree, or when exactly one
   reviewer reports it at `medium` or `high` and the validator returns a
   checked `keep`. Bugbot, Security Review, and `tools` count as reviewers.
@@ -333,6 +339,7 @@ chat only orchestrates.
      echo "$BASE" > "$RUN_DIR/base_sha"
      git rev-parse HEAD > "$RUN_DIR/head_sha"
      echo "$DIFF_MODE" > "$RUN_DIR/diff_mode"
+     echo "$PR" > "$RUN_DIR/pr_link"
      gh pr view ${PR:+"$PR"} --json title,body,url \
        --jq '"# " + .title + "\n\n" + .url + "\n\n" + (.body // "")' \
        > "$RUN_DIR/intent.md" 2>/dev/null \
@@ -354,6 +361,7 @@ chat only orchestrates.
        else echo "Plan: $PLAN (from PR body) not found, reviewing without it"; fi
      fi
      python3 "$SKILL_DIR/scripts/collect.py" context "$RUN_DIR"
+     [ -z "$PR" ] || python3 "$SKILL_DIR/scripts/collect.py" comments "$RUN_DIR" "$PR"
      if [ "$DIFF_MODE" = branch ]; then git diff "$BASE"..HEAD; fi > "$RUN_DIR/diff.patch"
      git diff HEAD > "$RUN_DIR/worktree.patch"
      git ls-files --others --exclude-standard > "$RUN_DIR/untracked.txt"
@@ -369,7 +377,11 @@ chat only orchestrates.
    ```
 
    Print the `Mode:` line to the user with the override hint (see Modes)
-   and the `Intent:` line. On `pr_error`, stop and tell the user: a review
+   and the `Intent:` line. With a PR link, the block also saves the PR's
+   comments to `pr_comments.json`. Only the validator reads them, so the
+   reviewers stay independent. On `collect_error` from that command,
+   continue and say that findings were not compared with PR comments.
+   On `pr_error`, stop and tell the user: a review
    without the description they linked, or of a different checkout, is not
    what they asked for. Do not check out the PR unless they ask.
    If `MODE` is `none`, stop there. If it is `unknown` (`select_mode.py`
@@ -397,7 +409,14 @@ chat only orchestrates.
    `echo "skipped: <reason>" > "$RUN_DIR/tools.txt"` instead. In `full`
    mode the normalizer turns failures inside the diff into `tools` rows;
    in `lite` and `delta` mode the reviewers report them.
-3. In one turn, launch every reviewer of the mode in parallel:
+3. Write the resolved model of each model reviewer, one `name=slug` line
+   each, so the run's stats name models and not only seats:
+
+   ```bash
+   printf '%s\n' "<short name>=<slug>" ... > "$RUN_DIR/seats"
+   ```
+
+   Then, in one turn, launch every reviewer of the mode in parallel:
    - The resolved model reviewers from the Modes table, `description` set to
      `Reviewer <short name>`, each with this prompt and nothing else:
 
@@ -524,9 +543,14 @@ chat only orchestrates.
     REPORT="$RUN_DIR/report.md"
     /Applications/Cursor.app/Contents/Resources/app/bin/cursor -r "$REPORT"; echo "cursor exit=$?"
     open -e "$REPORT"; echo "textedit exit=$?"
+    python3 ~/.cursor/skills/review-ensemble/scripts/record.py "$RUN_DIR"; echo "record exit=$?"
     ```
 
-    If either exit code is non-zero, say so in the Output instead of
+    The last line saves who found what to
+    `~/.local/share/review-ensemble/runs/`, outside every repository, for
+    `/workday` review stats. It needs the same permissions.
+
+    If any exit code is non-zero, say so in the Output instead of
     ignoring it.
 11. Print the Output.
 
@@ -543,7 +567,8 @@ Print exactly this and nothing more:
 4. One line naming any reviewer of the mode that was skipped or failed, or
    `All <N> reviewers for <mode> mode reported.`
 5. `Report: <RUN_DIR>/report.md`, plus `(did not open in <cursor|textedit>)`
-   when step 10 reported a non-zero exit.
+   when step 10 reported a non-zero exit for either, and `(run stats not
+   saved)` when `record` did.
 6. `Pick list: <the line from pick_list.md>`, then
    `Reply with this line, edited as you like, to apply the fixes.`
 

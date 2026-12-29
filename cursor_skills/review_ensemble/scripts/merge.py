@@ -3,9 +3,10 @@
 
 Reads ``normalized.json``, ``verdicts*.json``, and ``changed_files.txt``
 from the run directory, plus ``previous.json`` and
-``previous_verdicts.json`` in delta mode; writes ``merged.json``,
-``coverage.json``, ``summary.md``, and ``pick_list.md``; prints
-``summary.md`` and the pick list to stdout.
+``previous_verdicts.json`` in delta mode and ``pr_comments.json`` when the
+PR's comments were fetched; writes ``merged.json``,
+``coverage.json``, ``issues.json``, ``summary.md``, and ``pick_list.md``;
+prints ``summary.md`` and the pick list to stdout.
 """
 
 from __future__ import annotations
@@ -141,6 +142,20 @@ def duplicate_roots(
     return roots
 
 
+def load_comment_urls(run_dir: Path) -> set[str] | None:
+    """URLs of the PR's comments, or None when they were not fetched."""
+    path = run_dir / "pr_comments.json"
+    if not path.is_file():
+        return None
+    return {str(c["url"]) for c in load_json(path)}
+
+
+def check_on_pr(item: dict[str, Any], urls: set[str] | None, who: str) -> None:
+    url = item.get("on_pr")
+    if url is not None and url not in (urls or set()):
+        raise MergeError(f"{who} has on_pr {url!r}, not in pr_comments.json")
+
+
 def is_unchecked(verdict: dict[str, Any] | None) -> bool:
     if verdict is None:
         return True
@@ -209,6 +224,8 @@ def resolve_previous(
         for k in ("label", "severity", "file", "lines", "finding", "fix")
     }
     resolved.update(status=status, evidence=evidence)
+    if check is not None and check.get("on_pr"):
+        resolved["on_pr"] = check["on_pr"]
     return resolved
 
 
@@ -235,6 +252,7 @@ def merge(
         "text_corrected": 0,
     }
     rows: list[dict[str, Any]] = []
+    on_pr: list[dict[str, Any]] = []
 
     checked = [validate_candidate(raw) for raw in candidates]
     names = {
@@ -244,6 +262,15 @@ def merge(
     roots = duplicate_roots(verdicts, set(names))
     for cid, root in roots.items():
         names[root].extend(n for n in names[cid] if n not in names[root])
+    # A comment matched on any duplicate flags the whole finding.
+    posted = {
+        roots.get(cid, cid): v["on_pr"]
+        for cid, v in (verdicts or {}).items()
+        if v.get("on_pr")
+    }
+
+    # One entry per issue, dropped ones included, for the run statistics.
+    issue_log: dict[int, dict[str, Any]] = {}
 
     for cand in checked:
         cid = cand["id"]
@@ -252,9 +279,16 @@ def merge(
             continue
         agreed_by = names[cid]
         multi = len(agreed_by) >= 2
+        entry = issue_log[cid] = {
+            "id": cid,
+            "reviewers": agreed_by,
+            "severity": cand["severity"],
+            "category": str(cand["category"]),
+        }
 
         if norm_path(str(cand["file"])) not in changed_files:
             counts["out_of_diff"] += 1
+            entry["outcome"] = "out_of_diff"
             continue
 
         verdict: dict[str, Any] | None = None
@@ -264,6 +298,7 @@ def merge(
                 raise MergeError(f"no verdict for candidate {cid}")
             if verdict["verdict"] == "drop":
                 counts["validator_dropped"] += 1
+                entry["outcome"] = "validator_dropped"
                 continue
 
         severity = cand["severity"]
@@ -277,11 +312,13 @@ def merge(
         if is_unchecked(verdict):
             if not multi:
                 counts["unchecked"] += 1
+                entry["outcome"] = "unchecked"
                 continue
         else:
             assert verdict is not None
             if not multi and severity == "low" and not assumption:
                 counts["single_low"] += 1
+                entry["outcome"] = "single_low"
                 continue
             corrected_issue = verdict.get("corrected_issue")
             if corrected_issue:
@@ -296,7 +333,7 @@ def merge(
                 finding = f"{finding} (reviewers: {severity})"
                 severity = validator_severity
 
-        rows.append(
+        (on_pr if cid in posted else rows).append(
             {
                 "id": cid,
                 "severity": severity,
@@ -311,6 +348,7 @@ def merge(
                 "fix_source": str(cand.get("fix_source") or "reviewer"),
                 "evidence": str(cand.get("evidence") or ""),
                 "assumption": str(assumption or "").strip(),
+                **({"on_pr": posted[cid]} if cid in posted else {}),
             }
         )
 
@@ -323,6 +361,16 @@ def merge(
         row["n"] = number
     for number, row in enumerate(flagged, start=1):
         row["label"] = f"A{number}"
+    for outcome, group in (
+        ("kept", kept),
+        ("deferred", deferred),
+        ("assumption", flagged),
+        ("on_pr", on_pr),
+    ):
+        for row in group:
+            issue_log[row["id"]].update(
+                outcome=outcome, severity=row["severity"]
+            )
 
     counts["omitted"] = (
         counts["duplicates"]
@@ -332,12 +380,17 @@ def merge(
         + counts["out_of_diff"]
     )
 
+    on_pr.sort(key=sort_key)
     result = {
+        "on_pr": on_pr,
         "rows": kept,
         "deferred": deferred,
         "flagged": flagged,
-        "verdict": build_verdict(kept, previous),
+        "verdict": build_verdict(
+            kept, previous, [r for r in on_pr if not r["assumption"]]
+        ),
         "coverage": counts,
+        "issues": list(issue_log.values()),
     }
     if flagged:
         labels = ", ".join(r["label"] for r in flagged)
@@ -353,7 +406,9 @@ def still_open(previous: list[dict[str, Any]] | None) -> list[str]:
 
 
 def build_verdict(
-    rows: list[dict[str, Any]], previous: list[dict[str, Any]] | None = None
+    rows: list[dict[str, Any]],
+    previous: list[dict[str, Any]] | None = None,
+    on_pr: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     open_items = still_open(previous)
     suffix = (
@@ -361,12 +416,21 @@ def build_verdict(
         if (open_items)
         else ""
     )
+    severities = {r["severity"] for r in on_pr or []}
+    if on_pr:
+        suffix += f" Already raised on the PR and not listed: {len(on_pr)}."
     if not rows:
-        return {
-            "status": "ready",
-            "sentence": "No finding survived the panel and the validator."
-            + suffix,
-        }
+        status = "ready"
+        if "high" in severities:
+            status = "not ready"
+        elif "medium" in severities:
+            status = "ready with fixes"
+        head = (
+            "No new findings."
+            if on_pr
+            else "No finding survived the panel and the validator."
+        )
+        return {"status": status, "sentence": head + suffix}
     high = [str(r["n"]) for r in rows if r["severity"] == "high"]
     if high:
         return {
@@ -375,7 +439,7 @@ def build_verdict(
         }
     numbers = ", ".join(str(r["n"]) for r in rows)
     return {
-        "status": "ready with fixes",
+        "status": "not ready" if "high" in severities else "ready with fixes",
         "sentence": f"Rows {numbers} should be fixed before merge." + suffix,
     }
 
@@ -461,6 +525,14 @@ def render_flagged(flagged: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def render_on_pr(on_pr: list[dict[str, Any]]) -> str:
+    links = ", ".join(f"[{r['severity']}]({r['on_pr']})" for r in on_pr)
+    return (
+        f"Already flagged on the PR: {len(on_pr)} duplicate finding(s), "
+        f"left out ({links})."
+    )
+
+
 def coverage_lines(counts: dict[str, int]) -> list[str]:
     return [
         (
@@ -494,7 +566,9 @@ def render_summary(result: dict[str, Any]) -> str:
     if result["rows"]:
         parts.append(render_table(result["rows"]))
     else:
-        parts.append("No findings.")
+        parts.append("No new findings." if result["on_pr"] else "No findings.")
+    if result["on_pr"]:
+        parts.extend(["", render_on_pr(result["on_pr"])])
     if result["deferred"]:
         parts.extend(["", render_deferred(result["deferred"])])
     if result["flagged"]:
@@ -526,6 +600,9 @@ def run(run_dir: Path, *, no_validator: bool = False) -> dict[str, Any]:
         raise MergeError("normalized.json must be an object")
     changed_files = load_changed_files(run_dir)
     previous = load_previous(run_dir, no_validator=no_validator)
+    urls = load_comment_urls(run_dir)
+    for item in previous or []:
+        check_on_pr(item, urls, f"previous {item['label']}")
     skipped = (
         normalized.get("candidates") == []
         and not previous
@@ -535,19 +612,28 @@ def run(run_dir: Path, *, no_validator: bool = False) -> dict[str, Any]:
         verdicts = {}
     else:
         verdicts = None if no_validator else load_verdicts(run_dir)
+    for cid, verdict in (verdicts or {}).items():
+        check_on_pr(verdict, urls, f"id {cid}")
 
     result = merge(normalized, verdicts, changed_files, previous)
+    # Kept out of merged.json, which the merger reads.
+    issues = result.pop("issues")
     coverage = build_coverage(normalized, result, no_validator=no_validator)
     if skipped:
         coverage["validator"] = "not needed"
         result["verdict"]["sentence"] = "No findings to validate."
     summary = render_summary(result)
+    if urls and verdicts is None:
+        summary += "PR comments: not compared (no validator).\n"
 
     (run_dir / "merged.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
     (run_dir / "coverage.json").write_text(
         json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
+    )
+    (run_dir / "issues.json").write_text(
+        json.dumps(issues, indent=2) + "\n", encoding="utf-8"
     )
     (run_dir / "summary.md").write_text(summary, encoding="utf-8")
     (run_dir / "pick_list.md").write_text(

@@ -75,7 +75,7 @@ def roles(task):
 
 def test_config_maps_real_efforts(config):
     mapping = {name: slug for slug, name, _ in pf.mappings(config)}
-    assert mapping["Gemini 4 Neon Extra High"] == "gemini-4-neon-xhigh"
+    assert mapping["Gemini Neon Extra High"] == "gemini-4-neon-xhigh"
     assert mapping["Haiku 5.5 Medium"] == "claude-haiku-5-5-thinking-medium"
     assert mapping["GPT-6.2 Sol Medium"] == f"{SOL}-medium"
     assert config["fallback_model"] in mapping.values()

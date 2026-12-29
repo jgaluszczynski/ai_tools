@@ -241,3 +241,34 @@ def test_findings_malformed_is_error(tmp_path, capsys, bad):
 def test_findings_without_reviewers_is_error(tmp_path):
     with pytest.raises(collect.CollectError, match="no findings"):
         collect.cmd_findings(tmp_path)
+
+
+def test_comments_keeps_posted_bodies_only(tmp_path, monkeypatch):
+    def item(n, body, **extra):
+        return {"html_url": f"u{n}", "user": {"login": "a"}, "body": body} | (
+            extra
+        )
+
+    replies = {
+        "repos/o/r/pulls/7/comments": [
+            [item(1, "bug", path="a.py", line=None, original_line=4)]
+        ],
+        "repos/o/r/pulls/7/reviews": [
+            [item(2, ""), item(3, "draft", state="PENDING")]
+        ],
+        "repos/o/r/issues/7/comments": [[item(4, "note")], [item(5, "more")]],
+    }
+
+    def fake_gh(*args):
+        if args[0] == "pr":
+            return {"url": "https://github.com/o/r/pull/7"}
+        return replies[args[-1]]
+
+    monkeypatch.setattr(collect, "gh_json", fake_gh)
+
+    reply = collect.cmd_comments(tmp_path, "7")
+
+    saved = json.loads((tmp_path / "pr_comments.json").read_text())
+    assert [c["url"] for c in saved] == ["u1", "u4", "u5"]
+    assert saved[0]["line"] == 4
+    assert reply.startswith("comments: 3 on ")

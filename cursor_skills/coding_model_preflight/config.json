@@ -29,15 +29,27 @@
     },
     {
       "slug": "gemini-4-neon",
-      "cursorbench": "Gemini 4 Neon",
+      "cursorbench": "Gemini Neon",
       "openrouter": "google/gemini-4-neon-20261118",
       "efforts": ["xhigh", "high", "medium", "low"]
     },
     {
       "slug": "gemini-4-carbon",
-      "cursorbench": "Gemini 4 Carbon",
+      "cursorbench": "Gemini Carbon",
       "openrouter": "google/gemini-4-carbon-20261110",
       "efforts": ["high", "medium", "low"]
+    },
+    {
+      "slug": "claude-opus-5-6",
+      "cursorbench": "Opus 5.6",
+      "openrouter": "anthropic/claude-opus-5.6-20261221",
+      "efforts": ["max", "xhigh", "high", "medium", "low"]
+    },
+    {
+      "slug": "claude-sonnet-5-6",
+      "cursorbench": "Sonnet 5.6",
+      "openrouter": "anthropic/claude-sonnet-5.6-20261221",
+      "efforts": ["max", "xhigh", "high", "medium", "low"]
     },
     {
       "slug": "claude-opus-5-5",
