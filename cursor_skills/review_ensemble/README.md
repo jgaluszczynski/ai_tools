@@ -117,7 +117,7 @@ per issue, duplicates and single-reviewer nits dropped.
 ## Panel choice
 
 The lead is Claude Opus 5.6 Low across all modes. GPT-6.2 Sol Medium
-joins for delta and full; GPT-6.3 Astra Extra High and Gemini 4 Neon
+joins for delta and full; GPT-6.3 Astra High and Gemini 4 Neon
 Medium join for full. All but the lead are pinned. The lead checks
 [preflight](../coding_model_preflight/README.md) once per run, using
 fresh weighted **coding** comparisons. No lower score is allowed and a
@@ -133,14 +133,14 @@ Scores and prices are a snapshot from **2026-12-29**:
 | --- | --- | :-: | :-: | :-: | --: | --: | --: | --: |
 | `lead` | Claude Opus 5.6 Low | ✓ | ✓ | ✓ | 58.9 | 70 | 63.3 | $2.27 |
 | `sol` | GPT-6.2 Sol Medium | ✓ | ✓ | – | 50.5 | 57 | 53.1 | $0.79 |
-| `astra` | GPT-6.3 Astra Extra High | ✓ | – | – | 64.4 | 65 | 64.6 | $6.49 |
+| `astra` | GPT-6.3 Astra High | ✓ | – | – | 62.1 | 65 | 63.3 | $4.27 |
 | `neon` | Gemini 4 Neon Medium | ✓ | – | – | 57.7 | 64 | 60.2 | $3.07 |
 | `bugbot` | Bugbot | ✓ | – | – | n/a | n/a | n/a | n/a |
 | `security` | Security Review | ✓ | – | – | n/a | n/a | n/a | n/a |
 
 Coding score is 60% CursorBench and 40% Artificial Analysis engineering
 index (via OpenRouter). Cost/task is CursorBench's benchmark figure, not
-the price of one review. The model seats add up to $12.62 in `full`, $3.06
+the price of one review. The model seats add up to $10.40 in `full`, $3.06
 in `delta` and $2.27 in `lite`, without Bugbot, Security Review, the
 normalizer, validator or merger.
 

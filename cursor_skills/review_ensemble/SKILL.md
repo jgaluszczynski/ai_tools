@@ -4,7 +4,7 @@ description: >-
   Run a multi-model code review in one of three modes chosen automatically
   from the diff (override with /review-ensemble full, delta, or lite):
   full launches a preflight-checked lead (Opus 5.6 Low), GPT-6.2 Sol
-  Medium, GPT-6.3 Astra Extra High, Gemini 4 Neon Medium, Bugbot and
+  Medium, GPT-6.3 Astra High, Gemini 4 Neon Medium, Bugbot and
   Security Review in parallel
   and normalizes their output with a cheap model; delta re-reviews only the
   commits since the last review with two seats and checks whether each
@@ -92,7 +92,7 @@ in `SEATS`, even if skipped or failed.
 | Seat | Base slug | Modes | Policy |
 | --- | --- | --- | --- |
 | `sol` | `gpt-6.2-sol-medium` | full, delta | pinned |
-| `astra` | `gpt-6.3-astra-xhigh` | full | pinned |
+| `astra` | `gpt-6.3-astra-high` | full | pinned |
 | `neon` | `gemini-4-neon-medium` | full | pinned |
 | `lead` | `claude-opus-5-6-low` | all | strongest qualifying savings over this base |
 
